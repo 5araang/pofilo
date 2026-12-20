@@ -115,7 +115,7 @@ export async function fetchWorkspaceOverview(userId) {
   return loadLocalWorkspace(userId);
 }
 
-export async function sendWorkspaceMessage({ userId, phone, message, name = '', fallbackApiKey = '' }) {
+export async function sendWorkspaceMessage({ userId, phone, message, name = '' }) {
   const res = await tryApiJson('/api/workspace/send', {
     method: 'POST',
     body: JSON.stringify({ phone, message, name })
@@ -123,24 +123,10 @@ export async function sendWorkspaceMessage({ userId, phone, message, name = '', 
   if (res.ok && res.data?.success) {
     return { success: true, data: res.data, via: 'workspace' };
   }
-  if (!res.unsupported && !res.networkError) {
-    return { success: false, error: res.data?.error || 'Could not send message.' };
-  }
-  // Seamless fallback to /api/v1/send if workspace send endpoint is unavailable
-  if (fallbackApiKey) {
-    const v1 = await tryApiJson('/api/v1/send', {
-      method: 'POST',
-      headers: { 'X-API-Key': fallbackApiKey },
-      body: JSON.stringify({ phone, message })
-    });
-    if (v1.ok && v1.data?.success) {
-      return { success: true, data: v1.data, via: 'v1_key' };
-    }
-    return { success: false, error: v1.data?.error || 'Failed to dispatch message via gateway.' };
-  }
   return {
     success: false,
-    error: 'Connect your WhatsApp or create an API key in API & Dev mode to send live messages.'
+    code: res.data?.code,
+    error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business first. Whape Shared WhatsApp supports API Key requests only.'
   };
 }
 
@@ -258,32 +244,19 @@ export async function deleteWorkspaceContact(userId, currentWs, id) {
   return nextWs;
 }
 
-export async function sendCrmReply(userId, currentWs, contact, message, fallbackApiKey = '') {
+export async function sendCrmReply(userId, currentWs, contact, message) {
   const res = await tryApiJson('/api/workspace/crm/reply', {
     method: 'POST',
     body: JSON.stringify({ phone: contact.phone, name: contact.name, message })
   });
-  let delivered = Boolean(res.ok && res.data?.success);
-  let error = null;
-
+  const delivered = Boolean(res.ok && res.data?.success);
   if (!delivered) {
-    if (res.unsupported || res.networkError) {
-      const fb = await sendWorkspaceMessage({
-        userId,
-        phone: contact.phone,
-        message,
-        name: contact.name,
-        fallbackApiKey
-      });
-      delivered = fb.success;
-      error = fb.error || null;
-    } else {
-      error = res.data?.error || 'Could not send WhatsApp reply.';
-    }
-  }
-
-  if (!delivered) {
-    return { success: false, error, workspace: currentWs };
+    return {
+      success: false,
+      code: res.data?.code,
+      error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business to send CRM replies.',
+      workspace: currentWs
+    };
   }
 
   const now = new Date().toISOString();
@@ -310,6 +283,13 @@ export async function createWorkspaceBroadcast(userId, currentWs, payload) {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  if (!res.ok && !res.unsupported && !res.networkError) {
+    return {
+      ok: false,
+      error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business to send broadcasts.',
+      workspace: currentWs
+    };
+  }
   const eligible = currentWs.crm.contacts.filter((c) => {
     if (!c.optedIn || c.unsubscribed) return false;
     if (payload.audienceTag && payload.audienceTag !== 'all') {
@@ -467,4 +447,161 @@ export async function testWorkspaceAI(message, extraPrompt = '') {
     return { success: true, result: res.data.result };
   }
   return { success: false, error: res.data?.error || 'AI test failed.' };
+}
+
+export async function fetchWorkspaceConnectors() {
+  const res = await tryApiJson('/api/workspace/connectors');
+  if (res.ok && res.data?.success && res.data?.connectors) {
+    return {
+      success: true,
+      connectors: res.data.connectors,
+      googleOAuthConfigured: Boolean(res.data.googleOAuthConfigured),
+      googleRedirectUri: res.data.googleRedirectUri || ''
+    };
+  }
+  return { success: false, error: res.data?.error || 'Could not load connectors.' };
+}
+
+export async function getGoogleSheetsAuthUrl() {
+  const q = encodeURIComponent(window.location.origin);
+  const res = await tryApiJson(`/api/workspace/connectors/google/auth-url?returnOrigin=${q}`);
+  if (res.ok && res.data?.success && res.data?.authUrl) {
+    return { success: true, authUrl: res.data.authUrl };
+  }
+  return {
+    success: false,
+    configured: res.data?.configured,
+    redirectUri: res.data?.redirectUri || '',
+    error: res.data?.error || 'Could not start Google sign-in.'
+  };
+}
+
+export async function createOrganizedGoogleSheet(title = '') {
+  const res = await tryApiJson('/api/workspace/connectors/google/create-sheet', {
+    method: 'POST',
+    body: JSON.stringify({ title })
+  });
+  if (res.ok && res.data?.success && res.data?.connectors) {
+    return {
+      success: true,
+      connectors: res.data.connectors,
+      spreadsheetUrl: res.data.spreadsheetUrl || ''
+    };
+  }
+  return { success: false, error: res.data?.error || 'Could not create Google Sheet.' };
+}
+
+export async function disconnectGoogleSheets() {
+  const res = await tryApiJson('/api/workspace/connectors/google/disconnect', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+  if (res.ok && res.data?.success && res.data?.connectors) {
+    return { success: true, connectors: res.data.connectors };
+  }
+  return { success: false, error: res.data?.error || 'Could not disconnect Google account.' };
+}
+
+export async function saveWorkspaceConnectors(payload) {
+  const res = await tryApiJson('/api/workspace/connectors', {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+  if (res.ok && res.data?.success && res.data?.connectors) {
+    return { success: true, connectors: res.data.connectors };
+  }
+  return { success: false, error: res.data?.error || 'Could not save connectors.' };
+}
+
+export async function testGoogleSheetConnector() {
+  const res = await tryApiJson('/api/workspace/connectors/sheet/test', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+  if (res.ok && res.data?.success) {
+    return { success: true, connectors: res.data.connectors };
+  }
+  return { success: false, error: res.data?.error || 'Google Sheet test failed.' };
+}
+
+export async function fetchWorkspaceInstagram() {
+  const res = await tryApiJson('/api/workspace/instagram');
+  if (res.ok && res.data?.success && res.data?.instagram) {
+    return {
+      success: true,
+      instagram: res.data.instagram,
+      metaConfigured: Boolean(res.data.metaConfigured),
+      metaAppId: res.data.metaAppId || '',
+      metaConfigId: res.data.metaConfigId || '',
+      metaRedirectUri: res.data.metaRedirectUri || '',
+      webhookCallbackUrl: res.data.webhookCallbackUrl || '',
+      dataDeletionUrl: res.data.dataDeletionUrl || '',
+      webhookVerifyConfigured: Boolean(res.data.webhookVerifyConfigured)
+    };
+  }
+  return { success: false, error: res.data?.error || 'Could not load Instagram settings.' };
+}
+
+export async function getInstagramAuthUrl() {
+  const q = encodeURIComponent(window.location.origin);
+  const res = await tryApiJson(`/api/workspace/instagram/auth-url?returnOrigin=${q}`);
+  if (res.ok && res.data?.success && res.data?.authUrl) {
+    return { success: true, authUrl: res.data.authUrl };
+  }
+  return { success: false, error: res.data?.error || 'Could not start Instagram login.' };
+}
+
+export async function connectInstagramToken(accessToken, igAccountId = '') {
+  const res = await tryApiJson('/api/workspace/instagram/connect-token', {
+    method: 'POST',
+    body: JSON.stringify({ accessToken, igAccountId })
+  });
+  if (res.ok && res.data?.success && res.data?.instagram) {
+    return { success: true, instagram: res.data.instagram };
+  }
+  return { success: false, error: res.data?.error || 'Could not verify Instagram token.' };
+}
+
+export async function disconnectInstagramAccount(deleteAllData = true) {
+  const res = await tryApiJson('/api/workspace/instagram/disconnect', {
+    method: 'POST',
+    body: JSON.stringify({ deleteAllData })
+  });
+  if (res.ok && res.data?.success && res.data?.instagram) {
+    return { success: true, instagram: res.data.instagram };
+  }
+  return { success: false, error: res.data?.error || 'Could not disconnect Instagram.' };
+}
+
+export async function fetchInstagramMediaList() {
+  const res = await tryApiJson('/api/workspace/instagram/media');
+  if (res.ok && res.data?.success) {
+    return { success: true, media: res.data.media || [] };
+  }
+  return { success: false, error: res.data?.error || 'Could not load Instagram posts & reels.' };
+}
+
+export async function saveInstagramRule(rule) {
+  const isEdit = Boolean(rule.id);
+  const path = isEdit
+    ? `/api/workspace/instagram/rules/${encodeURIComponent(rule.id)}`
+    : '/api/workspace/instagram/rules';
+  const res = await tryApiJson(path, {
+    method: isEdit ? 'PUT' : 'POST',
+    body: JSON.stringify(rule)
+  });
+  if (res.ok && res.data?.success && res.data?.instagram) {
+    return { success: true, rule: res.data.rule, instagram: res.data.instagram };
+  }
+  return { success: false, error: res.data?.error || 'Could not save Instagram rule.' };
+}
+
+export async function deleteInstagramRule(id) {
+  const res = await tryApiJson(`/api/workspace/instagram/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (res.ok && res.data?.success && res.data?.instagram) {
+    return { success: true, instagram: res.data.instagram };
+  }
+  return { success: false, error: res.data?.error || 'Could not delete rule.' };
 }

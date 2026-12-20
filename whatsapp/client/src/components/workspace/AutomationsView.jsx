@@ -1155,7 +1155,7 @@ export default function AutomationsView({
                         />
                       </div>
                       <p className="text-[11px] text-[#7D7A72] leading-relaxed">
-                        Uses your configured low-cost AI provider (Groq / Gemini Flash-Lite / BYOK), FAQs, catalog, and human handover automatically.
+                        Uses your selected WhatsApp Assistant model (Whape Lite, Whape Pro, or Whape Max), FAQs, product catalog, and human handover automatically.
                       </p>
                     </div>
                   )}

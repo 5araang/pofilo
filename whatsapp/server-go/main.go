@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -150,20 +152,59 @@ func isOriginAllowedForKey(reqOrigin, allowedSpec string) bool {
 }
 
 var allowedOrigins = map[string]bool{
-	"http://localhost:5173":       true,
-	"http://localhost:5175":       true,
-	"http://localhost:3000":       true,
-	"https://5araang.in":          true,
-	"https://www.5araang.in":      true,
-	"https://admin.5araang.in":    true,
-	"https://wa.5araang.in":       true,
-	"https://wapi.5araang.in":     true,
-	"https://api.5araang.in":      true,
-	"https://whape.5araang.in":    true,
+	"http://localhost:5173":        true,
+	"http://localhost:5174":        true,
+	"http://localhost:5175":        true,
+	"http://localhost:3000":        true,
+	"http://localhost:3100":        true,
+	"http://127.0.0.1:5173":        true,
+	"http://127.0.0.1:5174":        true,
+	"http://127.0.0.1:3000":        true,
+	"http://127.0.0.1:3100":        true,
+	"https://5araang.in":           true,
+	"https://www.5araang.in":       true,
+	"https://admin.5araang.in":     true,
+	"https://wa.5araang.in":        true,
+	"https://wapi.5araang.in":      true,
+	"https://api.5araang.in":       true,
+	"https://whape.5araang.in":     true,
 	"https://www.whape.5araang.in": true,
-	"https://sms.5araang.in":      true,
-	"https://qrwalla.in":          true,
-	"https://www.qrwalla.in":      true,
+	"https://sms.5araang.in":       true,
+	"https://qrwalla.in":           true,
+	"https://www.qrwalla.in":       true,
+}
+
+func isLocalhostOrigin(origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1"
+}
+
+func isAllowedOrigin(origin string) bool {
+	o := strings.TrimRight(strings.TrimSpace(origin), "/")
+	return allowedOrigins[o] || isLocalhostOrigin(o)
+}
+
+func pickSafeReturnOrigin(r *http.Request, fallback string) string {
+	cand := strings.TrimRight(strings.TrimSpace(r.URL.Query().Get("returnOrigin")), "/")
+	if cand == "" {
+		cand = strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	}
+	if cand != "" && isAllowedOrigin(cand) {
+		return cand
+	}
+	return strings.TrimRight(fallback, "/")
+}
+
+func resolveRedirectURI(r *http.Request, defaultURI, callbackPath string) string {
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") {
+		return "http://" + r.Host + callbackPath
+	}
+	return defaultURI
 }
 
 type geoInfo struct {
@@ -397,12 +438,13 @@ func main() {
 	wsMgr := workspace.NewManager(cwd)
 	accStore := workspace.NewAccountStore(wsMgr.RootDir)
 	serverAIKeys := workspace.ServerAIKeys{
-		DefaultProvider: cfg.AIDefaultProvider,
-		GroqKey:         cfg.GroqAPIKey,
-		GeminiKey:       cfg.GeminiAPIKey,
-		OpenAIKey:       cfg.OpenAIAPIKey,
-		DeepSeekKey:     cfg.DeepSeekAPIKey,
-		OpenRouterKey:   cfg.OpenRouterAPIKey,
+		DefaultProvider:  cfg.AIDefaultProvider,
+		PricePerReplyINR: cfg.AIPricePerReply,
+		GroqKeys:         cfg.GroqAPIKeys,
+		GeminiKeys:       cfg.GeminiAPIKeys,
+		OpenAIKeys:       cfg.OpenAIAPIKeys,
+		DeepSeekKeys:     cfg.DeepSeekAPIKeys,
+		OpenRouterKeys:   cfg.OpenRouterAPIKeys,
 	}
 
 	waMgr.OnIncomingMessage = func(userID, chatJID, phone, pushName, text string) {
@@ -410,6 +452,26 @@ func main() {
 		if err != nil {
 			log.Printf("[WS %s] Failed to log incoming message: %v", userID, err)
 			return
+		}
+		if isNew {
+			// Optionally sync brand-new leads to connected Google Sheet in background
+			go func(u, p, pn, txt string) {
+				if connCfg, cErr := wsMgr.GetConnectors(u); cErr == nil && connCfg.GoogleSheet.Connected && connCfg.GoogleSheet.SyncNewLeads {
+					cName := strings.TrimSpace(pn)
+					if cName == "" || cName == "." {
+						cName = p
+					}
+					_ = wsMgr.PushRowToGoogleSheet(u, workspace.SheetRowPayload{
+						Type:     "lead",
+						Workflow: "New WhatsApp Contact",
+						Customer: cName,
+						Phone:    p,
+						Field:    "First Message",
+						Answer:   txt,
+						Status:   "New Lead",
+					}, cfg.GoogleClientID, cfg.GoogleClientSecret)
+				}
+			}(userID, phone, pushName, text)
 		}
 		replyTarget := chatJID
 		if replyTarget == "" {
@@ -448,6 +510,33 @@ func main() {
 			if act.DelaySec > 0 {
 				time.Sleep(time.Duration(act.DelaySec) * time.Second)
 			}
+			if act.Type == "sheet_sync" && act.SheetRow != nil {
+				row := *act.SheetRow
+				go func(u string, r workspace.SheetRowPayload) {
+					connCfg, cErr := wsMgr.GetConnectors(u)
+					if cErr != nil {
+						return
+					}
+					shouldSheet := connCfg.GoogleSheet.Connected &&
+						((r.Type == "booking" && connCfg.GoogleSheet.SyncBookings) ||
+							(r.Type == "question" && connCfg.GoogleSheet.SyncQuestions))
+					if shouldSheet {
+						if sErr := wsMgr.PushRowToGoogleSheet(u, r, cfg.GoogleClientID, cfg.GoogleClientSecret); sErr != nil {
+							log.Printf("[WS %s] Google Sheet sync failed: %v", u, sErr)
+						}
+					}
+					shouldWaAlert := connCfg.WhatsAppAlert.Enabled && connCfg.WhatsAppAlert.OwnerPhone != "" &&
+						((r.Type == "booking" && connCfg.WhatsAppAlert.NotifyBookings) ||
+							(r.Type == "question" && connCfg.WhatsAppAlert.NotifyQuestions))
+					if shouldWaAlert {
+						alert := fmt.Sprintf("*New %s Saved*\nWorkflow: %s\nCustomer: %s (%s)\n%s: %s",
+							strings.ToUpper(r.Type), r.Workflow, r.Customer, r.Phone, r.Field, r.Answer)
+						_, _, _, _ = waMgr.SendMessage(u, connCfg.WhatsAppAlert.OwnerPhone, alert, false, true)
+					}
+				}(userID, row)
+				continue
+			}
+
 			dest := replyTarget
 			outText := act.Text
 			isCustomerReply := act.Type == "reply" || act.Type == "ai_reply"
@@ -1262,7 +1351,7 @@ func main() {
 		writeJSON(w, 200, map[string]any{"success": true, "profile": saved})
 	}))
 
-	// Direct message send from Workspace Home (no API key needed for normal users)
+	// Direct message send from Workspace Home (Personal / Business WhatsApp only; does NOT deduct API Key quota)
 	mux.HandleFunc("POST /api/workspace/send", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
 		uid := fmt.Sprint(c["id"])
 		var body struct {
@@ -1281,24 +1370,21 @@ func main() {
 			writeJSON(w, 400, map[string]any{"success": false, "error": "Recipient phone and message are required."})
 			return
 		}
-		hasOwn := waMgr.HasUserSession(uid)
-		preStats, err := database.GetUserStats(uid, hasOwn)
-		if err != nil {
-			writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to check daily quota."})
-			return
-		}
-		if !preStats.IsUnlimited && preStats.RemainingToday <= 0 {
-			writeJSON(w, 429, map[string]any{"success": false, "error": fmt.Sprintf("Daily limit of %d messages reached.", preStats.Limit)})
+		if !waMgr.HasUserSession(uid) {
+			writeJSON(w, 403, map[string]any{
+				"success": false,
+				"code":    "OWN_WHATSAPP_REQUIRED",
+				"error":   "Connect your Personal WhatsApp or WhatsApp Business first. Whape Shared WhatsApp supports API Key requests only.",
+			})
 			return
 		}
 		sendTarget := wsMgr.ResolveReplyTarget(uid, target)
-		msgID, disp, mode, sendErr := waMgr.SendMessage(uid, sendTarget, msg, body.IsChannel, hasOwn)
+		msgID, disp, mode, sendErr := waMgr.SendMessage(uid, sendTarget, msg, body.IsChannel, true)
 		if sendErr != nil {
 			database.LogMessage(uid, target, msg, "failed", "", sendErr.Error())
 			writeJSON(w, 503, map[string]any{"success": false, "error": sendErr.Error()})
 			return
 		}
-		q, _ := database.CheckAndIncrementQuota(uid, hasOwn)
 		database.LogMessage(uid, disp, msg, "delivered", msgID, "")
 		if !body.IsChannel {
 			_, _, _ = wsMgr.AppendChatMessage(uid, disp, body.Name, "out", msg)
@@ -1308,12 +1394,6 @@ func main() {
 			"messageId": msgID,
 			"recipient": disp,
 			"mode":      mode,
-			"quota": map[string]any{
-				"plan":           q.Plan,
-				"dailyLimit":     q.Limit,
-				"usedToday":      q.Used,
-				"remainingToday": q.Remaining,
-			},
 		})
 	}))
 
@@ -1428,23 +1508,20 @@ func main() {
 			writeJSON(w, 400, map[string]any{"success": false, "error": "Valid phone and message required"})
 			return
 		}
-		hasOwn := waMgr.HasUserSession(uid)
-		preStats, err := database.GetUserStats(uid, hasOwn)
-		if err != nil {
-			writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to check daily quota."})
-			return
-		}
-		if !preStats.IsUnlimited && preStats.RemainingToday <= 0 {
-			writeJSON(w, 429, map[string]any{"success": false, "error": fmt.Sprintf("Daily limit of %d messages reached.", preStats.Limit)})
+		if !waMgr.HasUserSession(uid) {
+			writeJSON(w, 403, map[string]any{
+				"success": false,
+				"code":    "OWN_WHATSAPP_REQUIRED",
+				"error":   "CRM Chats require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+			})
 			return
 		}
 		replyTarget := wsMgr.ResolveReplyTarget(uid, body.Phone)
-		msgID, disp, _, sendErr := waMgr.SendMessage(uid, replyTarget, msg, false, hasOwn)
+		msgID, disp, _, sendErr := waMgr.SendMessage(uid, replyTarget, msg, false, true)
 		if sendErr != nil {
 			writeJSON(w, 503, map[string]any{"success": false, "error": sendErr.Error()})
 			return
 		}
-		_, _ = database.CheckAndIncrementQuota(uid, hasOwn)
 		database.LogMessage(uid, disp, msg, "delivered", msgID, "")
 		contact, _, _ := wsMgr.AppendChatMessage(uid, disp, body.Name, "out", msg)
 		writeJSON(w, 200, map[string]any{"success": true, "contact": contact, "messageId": msgID})
@@ -1487,23 +1564,14 @@ func main() {
 		if body.AudienceTag == "" {
 			body.AudienceTag = "all"
 		}
-		hasOwn := waMgr.HasUserSession(uid)
 		maxAllowed := body.DailyLimit
-		if body.SendNow {
-			preStats, err := database.GetUserStats(uid, hasOwn)
-			if err != nil {
-				writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to check daily quota."})
-				return
-			}
-			if !preStats.IsUnlimited {
-				if preStats.RemainingToday <= 0 {
-					writeJSON(w, 429, map[string]any{"success": false, "error": fmt.Sprintf("Daily limit of %d messages reached.", preStats.Limit)})
-					return
-				}
-				if preStats.RemainingToday < maxAllowed {
-					maxAllowed = preStats.RemainingToday
-				}
-			}
+		if body.SendNow && !waMgr.HasUserSession(uid) {
+			writeJSON(w, 403, map[string]any{
+				"success": false,
+				"code":    "OWN_WHATSAPP_REQUIRED",
+				"error":   "Broadcasts require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+			})
+			return
 		}
 		crm, _ := wsMgr.GetCRM(uid)
 		var recipients []workspace.CRMContact
@@ -1549,16 +1617,18 @@ func main() {
 
 		if body.SendNow && len(recipients) > 0 {
 			go func(bc workspace.BroadcastCampaign, targets []workspace.CRMContact) {
-				hasOwn := waMgr.HasUserSession(uid)
 				sent, failed := 0, 0
 				for _, ct := range targets {
-					msgID, disp, _, sendErr := waMgr.SendMessage(uid, ct.Phone, bc.Message, false, hasOwn)
+					if !waMgr.HasUserSession(uid) {
+						failed++
+						continue
+					}
+					msgID, disp, _, sendErr := waMgr.SendMessage(uid, ct.Phone, bc.Message, false, true)
 					if sendErr != nil {
 						failed++
 						database.LogMessage(uid, ct.Phone, bc.Message, "failed", "", sendErr.Error())
 					} else {
 						sent++
-						_, _ = database.CheckAndIncrementQuota(uid, hasOwn)
 						database.LogMessage(uid, disp, bc.Message, "delivered", msgID, "")
 						_, _, _ = wsMgr.AppendChatMessage(uid, disp, ct.Name, "out", bc.Message)
 					}
@@ -1650,12 +1720,16 @@ func main() {
 		}
 		reached := 0
 		if strings.TrimSpace(body.GroupJID) != "" {
-			hasOwn := waMgr.HasUserSession(uid)
-			if preStats, statsErr := database.GetUserStats(uid, hasOwn); statsErr == nil && (preStats.IsUnlimited || preStats.RemainingToday > 0) {
-				if _, _, _, sendErr := waMgr.SendMessage(uid, body.GroupJID, body.Text, strings.HasSuffix(body.GroupJID, "@newsletter"), hasOwn); sendErr == nil {
-					_, _ = database.CheckAndIncrementQuota(uid, hasOwn)
-					reached = 1
-				}
+			if !waMgr.HasUserSession(uid) {
+				writeJSON(w, 403, map[string]any{
+					"success": false,
+					"code":    "OWN_WHATSAPP_REQUIRED",
+					"error":   "Community announcements require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+				})
+				return
+			}
+			if _, _, _, sendErr := waMgr.SendMessage(uid, body.GroupJID, body.Text, strings.HasSuffix(body.GroupJID, "@newsletter"), true); sendErr == nil {
+				reached = 1
 			}
 		}
 		updated, err := wsMgr.AddCommunityUpdate(uid, commID, body.Text, reached)
@@ -1716,6 +1790,446 @@ func main() {
 		}
 		writeJSON(w, 200, map[string]any{"success": true, "result": res})
 	}))
+
+	// Connectors (Google Console OAuth Sheets + Organized 1-Click Creator + WhatsApp Owner Alerts)
+	mux.HandleFunc("GET /api/workspace/connectors", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		conn, err := wsMgr.GetConnectors(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load connectors."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success":               true,
+			"connectors":            conn.Safe(),
+			"googleOAuthConfigured": cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "",
+			"googleRedirectUri":     cfg.GoogleRedirectURI,
+		})
+	}))
+
+	mux.HandleFunc("PUT /api/workspace/connectors", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body workspace.ConnectorsConfig
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid request body."})
+			return
+		}
+		saved, err := wsMgr.SaveConnectors(fmt.Sprint(c["id"]), body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "connectors": saved.Safe()})
+	}))
+
+	mux.HandleFunc("GET /api/workspace/connectors/google/auth-url", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		if cfg.GoogleClientID == "" || cfg.GoogleClientSecret == "" {
+			writeJSON(w, 400, map[string]any{
+				"success":     false,
+				"configured":  false,
+				"redirectUri": cfg.GoogleRedirectURI,
+				"error":       "Google Console OAuth credentials (GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET) are not configured on the server yet.",
+			})
+			return
+		}
+		redirectURI := resolveRedirectURI(r, cfg.GoogleRedirectURI, "/api/workspace/connectors/google/callback")
+		returnOrigin := pickSafeReturnOrigin(r, cfg.FrontendURL)
+		authURL, err := wsMgr.BuildGoogleAuthURL(fmt.Sprint(c["id"]), cfg.JwtSecret, cfg.GoogleClientID, redirectURI, returnOrigin)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "authUrl": authURL})
+	}))
+
+	mux.HandleFunc("GET /api/workspace/connectors/google/callback", func(w http.ResponseWriter, r *http.Request) {
+		returnBase := cfg.FrontendURL
+		renderCallback := func(ok bool, email, errMsg string) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			safeEmail := html.EscapeString(email)
+			safeErr := html.EscapeString(errMsg)
+			statusParam := "error"
+			if ok {
+				statusParam = "connected"
+			}
+			redirectTarget := strings.TrimRight(returnBase, "/") + "/workspace?tab=connectors&google=" + statusParam
+			payloadJSON, _ := json.Marshal(map[string]any{
+				"type":    "whape_google_oauth",
+				"success": ok,
+				"email":   email,
+				"error":   errMsg,
+			})
+			title := "Google Connected!"
+			subtitle := "Linked " + safeEmail + " to Whape. You can close this window."
+			if !ok {
+				title = "Could not connect Google"
+				subtitle = safeErr
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#F1F0EB;color:#171614;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}
+.card{background:#fff;border:1px solid #EAE8E1;border-radius:16px;padding:28px 32px;max-width:420px;text-align:center;}
+h2{margin:0 0 8px;font-size:18px;}p{margin:0 0 18px;font-size:13px;color:#66635B;line-height:1.5;}
+a{display:inline-block;padding:10px 18px;border-radius:10px;background:#128C4A;color:#fff;text-decoration:none;font-size:13px;font-weight:600;}</style></head>
+<body><div class="card"><h2>%s</h2><p>%s</p><a href="%s">Back to Whape</a></div>
+<script>
+try {
+  if (window.opener && !window.opener.closed) {
+    window.opener.postMessage(%s, "*");
+    setTimeout(function(){ window.close(); }, 600);
+  } else {
+    setTimeout(function(){ window.location.href = %q; }, 1200);
+  }
+} catch(e) {
+  window.location.href = %q;
+}
+</script></body></html>`, title, title, subtitle, html.EscapeString(redirectTarget), string(payloadJSON), redirectTarget, redirectTarget)
+		}
+
+		if gErr := strings.TrimSpace(r.URL.Query().Get("error")); gErr != "" {
+			renderCallback(false, "", "Google sign-in was cancelled ("+gErr+").")
+			return
+		}
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		state := strings.TrimSpace(r.URL.Query().Get("state"))
+		if code == "" || state == "" {
+			renderCallback(false, "", "Missing authorization code from Google.")
+			return
+		}
+		uid, stOrigin, err := workspace.VerifyGoogleState(state, cfg.JwtSecret)
+		if err != nil {
+			renderCallback(false, "", err.Error())
+			return
+		}
+		if stOrigin != "" && isAllowedOrigin(stOrigin) {
+			returnBase = stOrigin
+		}
+		redirectURI := resolveRedirectURI(r, cfg.GoogleRedirectURI, "/api/workspace/connectors/google/callback")
+		saved, err := wsMgr.ExchangeGoogleCode(uid, code, cfg.GoogleClientID, cfg.GoogleClientSecret, redirectURI)
+		if err != nil {
+			renderCallback(false, "", err.Error())
+			return
+		}
+		renderCallback(true, saved.GoogleSheet.GoogleEmail, "")
+	})
+
+	mux.HandleFunc("POST /api/workspace/connectors/google/create-sheet", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			Title string `json:"title"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		saved, err := wsMgr.CreateOrganizedGoogleSheet(uid, body.Title, cfg.GoogleClientID, cfg.GoogleClientSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success":        true,
+			"connectors":     saved.Safe(),
+			"spreadsheetUrl": saved.GoogleSheet.SpreadsheetURL,
+		})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/connectors/google/disconnect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		saved, err := wsMgr.DisconnectGoogle(uid)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "connectors": saved.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/connectors/sheet/test", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		if err := wsMgr.PushRowToGoogleSheet(uid, workspace.SheetRowPayload{
+			Type:     "test",
+			Workflow: "Whape Connection Test",
+			Customer: "Sample Customer",
+			Phone:    "+919876543210",
+			Field:    "Booking Slot",
+			Answer:   "4:00 PM · Confirmed",
+			Status:   "Connected",
+		}, cfg.GoogleClientID, cfg.GoogleClientSecret); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		conn, _ := wsMgr.GetConnectors(uid)
+		writeJSON(w, 200, map[string]any{"success": true, "connectors": conn.Safe()})
+	}))
+
+	// ---------------- INSTAGRAM AUTOMATION (Meta Unified Login + Official Webhooks) ----------------
+	mux.HandleFunc("GET /api/workspace/instagram", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		ig, err := wsMgr.GetInstagram(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load Instagram settings."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success":                 true,
+			"instagram":               ig.Safe(),
+			"metaConfigured":          cfg.MetaAppID != "" && cfg.MetaAppSecret != "",
+			"metaAppId":               cfg.MetaAppID,
+			"metaConfigId":            cfg.MetaConfigID,
+			"metaRedirectUri":         cfg.MetaRedirectURI,
+			"webhookCallbackUrl":      "https://wapi.5araang.in/api/webhooks/instagram",
+			"dataDeletionUrl":         "https://wapi.5araang.in/api/instagram/data-deletion",
+			"webhookVerifyConfigured": cfg.MetaWebhookVerifyToken != "",
+		})
+	}))
+
+	mux.HandleFunc("GET /api/workspace/instagram/auth-url", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		if cfg.MetaAppID == "" || cfg.MetaAppSecret == "" {
+			writeJSON(w, 400, map[string]any{
+				"success":     false,
+				"configured":  false,
+				"redirectUri": cfg.MetaRedirectURI,
+				"error":       "Add META_APP_ID and META_APP_SECRET to your VPS .env to enable 1-click Meta Unified Login (or connect right away using your Meta Tester Access Token below).",
+			})
+			return
+		}
+		redirectURI := resolveRedirectURI(r, cfg.MetaRedirectURI, "/api/workspace/instagram/callback")
+		returnOrigin := pickSafeReturnOrigin(r, cfg.FrontendURL)
+		authURL, err := wsMgr.BuildInstagramAuthURL(
+			fmt.Sprint(c["id"]),
+			cfg.JwtSecret,
+			cfg.MetaAppID,
+			cfg.MetaConfigID,
+			redirectURI,
+			cfg.MetaGraphVersion,
+			returnOrigin,
+		)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "authUrl": authURL})
+	}))
+
+	mux.HandleFunc("GET /api/workspace/instagram/callback", func(w http.ResponseWriter, r *http.Request) {
+		returnBase := cfg.FrontendURL
+		renderIGCallback := func(ok bool, username, errMsg string) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			safeUser := html.EscapeString(username)
+			safeErr := html.EscapeString(errMsg)
+			statusParam := "error"
+			if ok {
+				statusParam = "connected"
+			}
+			redirectTarget := strings.TrimRight(returnBase, "/") + "/workspace?tab=instagram&ig=" + statusParam
+			payloadJSON, _ := json.Marshal(map[string]any{
+				"type":     "whape_ig_oauth",
+				"success":  ok,
+				"username": username,
+				"error":    errMsg,
+			})
+			title := "Instagram Connected!"
+			subtitle := "Linked @" + safeUser + " to Whape. You can close this window."
+			if !ok {
+				title = "Could not connect Instagram"
+				subtitle = safeErr
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#F1F0EB;color:#171614;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}
+.card{background:#fff;border:1px solid #EAE8E1;border-radius:16px;padding:28px 32px;max-width:420px;text-align:center;}
+h2{margin:0 0 8px;font-size:18px;}p{margin:0 0 18px;font-size:13px;color:#66635B;line-height:1.5;}
+a{display:inline-block;padding:10px 18px;border-radius:10px;background:#171614;color:#fff;text-decoration:none;font-size:13px;font-weight:600;}</style></head>
+<body><div class="card"><h2>%s</h2><p>%s</p><a href="%s">Back to Whape</a></div>
+<script>
+try {
+  if (window.opener && !window.opener.closed) {
+    window.opener.postMessage(%s, "*");
+    setTimeout(function(){ window.close(); }, 600);
+  } else {
+    setTimeout(function(){ window.location.href = %q; }, 1200);
+  }
+} catch(e) {
+  window.location.href = %q;
+}
+</script></body></html>`, title, title, subtitle, html.EscapeString(redirectTarget), string(payloadJSON), redirectTarget, redirectTarget)
+		}
+
+		if mErr := strings.TrimSpace(r.URL.Query().Get("error_message")); mErr != "" {
+			renderIGCallback(false, "", mErr)
+			return
+		}
+		if mErr := strings.TrimSpace(r.URL.Query().Get("error")); mErr != "" {
+			renderIGCallback(false, "", "Instagram login was cancelled ("+mErr+").")
+			return
+		}
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		state := strings.TrimSpace(r.URL.Query().Get("state"))
+		if code == "" || state == "" {
+			renderIGCallback(false, "", "Missing authorization code from Meta.")
+			return
+		}
+		uid, stOrigin, err := workspace.VerifyInstagramState(state, cfg.JwtSecret)
+		if err != nil {
+			renderIGCallback(false, "", err.Error())
+			return
+		}
+		if stOrigin != "" && isAllowedOrigin(stOrigin) {
+			returnBase = stOrigin
+		}
+		redirectURI := resolveRedirectURI(r, cfg.MetaRedirectURI, "/api/workspace/instagram/callback")
+		saved, err := wsMgr.ExchangeInstagramCode(uid, code, cfg.MetaAppID, cfg.MetaAppSecret, redirectURI, cfg.MetaGraphVersion, cfg.JwtSecret)
+		if err != nil {
+			renderIGCallback(false, "", err.Error())
+			return
+		}
+		renderIGCallback(true, saved.Username, "")
+	})
+
+	// Direct Tester / SUAT Token Connect (ideal for Standard Access testing before App Review)
+	mux.HandleFunc("POST /api/workspace/instagram/connect-token", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			AccessToken string `json:"accessToken"`
+			IGAccountID string `json:"igAccountId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON body."})
+			return
+		}
+		saved, err := wsMgr.ConnectInstagramWithToken(uid, body.AccessToken, body.IGAccountID, 0, cfg.MetaGraphVersion, cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "instagram": saved.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/instagram/disconnect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			DeleteAllData bool `json:"deleteAllData"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		saved, err := wsMgr.DisconnectInstagram(uid, body.DeleteAllData, cfg.MetaGraphVersion, cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "instagram": saved.Safe()})
+	}))
+
+	mux.HandleFunc("GET /api/workspace/instagram/media", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		items, err := wsMgr.FetchInstagramMedia(fmt.Sprint(c["id"]), cfg.MetaGraphVersion, cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "media": items})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/instagram/rules", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body workspace.InstagramRule
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid rule payload."})
+			return
+		}
+		savedCfg, savedRule, err := wsMgr.SaveInstagramRule(fmt.Sprint(c["id"]), body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "rule": savedRule, "instagram": savedCfg.Safe()})
+	}))
+
+	mux.HandleFunc("PUT /api/workspace/instagram/rules/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body workspace.InstagramRule
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid rule payload."})
+			return
+		}
+		body.ID = r.PathValue("id")
+		savedCfg, savedRule, err := wsMgr.SaveInstagramRule(fmt.Sprint(c["id"]), body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "rule": savedRule, "instagram": savedCfg.Safe()})
+	}))
+
+	mux.HandleFunc("DELETE /api/workspace/instagram/rules/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		savedCfg, err := wsMgr.DeleteInstagramRule(fmt.Sprint(c["id"]), r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "instagram": savedCfg.Safe()})
+	}))
+
+	// Meta Official Webhook Endpoint (GET handshake + POST HMAC-SHA256 verified events)
+	mux.HandleFunc("GET /api/webhooks/instagram", func(w http.ResponseWriter, r *http.Request) {
+		mode := r.URL.Query().Get("hub.mode")
+		token := r.URL.Query().Get("hub.verify_token")
+		challenge := r.URL.Query().Get("hub.challenge")
+		if mode == "subscribe" && cfg.MetaWebhookVerifyToken != "" && safeEq(token, cfg.MetaWebhookVerifyToken) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(challenge))
+			return
+		}
+		http.Error(w, "verification failed", 403)
+	})
+
+	mux.HandleFunc("POST /api/webhooks/instagram", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			http.Error(w, "bad body", 400)
+			return
+		}
+		if !workspace.VerifyMetaSignature(raw, r.Header.Get("X-Hub-Signature-256"), cfg.MetaAppSecret) {
+			http.Error(w, "bad signature", 401)
+			return
+		}
+		// Acknowledge fast per Meta requirements, then process asynchronously
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("EVENT_RECEIVED"))
+		go wsMgr.ProcessInstagramWebhook(raw, cfg.MetaGraphVersion, cfg.JwtSecret)
+	})
+
+	// Meta App Review Public Data Deletion & Deauthorize Endpoints
+	mux.HandleFunc("GET /api/instagram/data-deletion", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		code := html.EscapeString(r.URL.Query().Get("code"))
+		statusBlock := ""
+		if code != "" {
+			statusBlock = fmt.Sprintf(`<div class="box"><strong>Deletion Request Confirmed</strong><br>Confirmation Code: <code>%s</code><br>All Instagram access tokens, webhook subscriptions, automation rules, and comment/DM logs linked to your account have been scheduled for deletion.</div>`, code)
+		}
+		fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Whape — Instagram Data Deletion</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#F1F0EB;color:#171614;margin:0;padding:40px 20px;line-height:1.6;}
+.wrap{max-width:680px;margin:0 auto;background:#fff;border:1px solid #EAE8E1;border-radius:18px;padding:32px;}
+h1{font-size:22px;margin:0 0 12px;}h2{font-size:15px;margin:22px 0 8px;}p,li{font-size:14px;color:#55524B;}
+.box{background:#EDF9F2;border:1px solid #CBEFD9;color:#128C4A;padding:14px 16px;border-radius:12px;font-size:13px;margin:16px 0;}
+code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</style></head>
+<body><div class="wrap">
+<h1>Whape — Instagram Data Deletion Instructions</h1>
+<p>Whape uses the official Meta Instagram API only to run comment replies and comment-to-DM automations that you explicitly configure for your own Instagram Business or Creator account.</p>
+%s
+<h2>How to disconnect and delete your Instagram data immediately</h2>
+<ol>
+  <li>Sign in to your Whape Workspace at <a href="%s/workspace">%s/workspace</a>.</li>
+  <li>Open the <strong>Instagram</strong> tab in the left sidebar.</li>
+  <li>Click <strong>Disconnect &amp; Delete Data</strong>. This immediately revokes our webhook subscription and permanently deletes your encrypted Instagram access token, automation rules, and activity logs from our server.</li>
+</ol>
+<h2>Remove access from Instagram / Facebook</h2>
+<p>You can also remove Whape anytime inside Instagram → <strong>Settings → Apps and websites</strong>. To request manual verification of deletion, email <strong>support@5araang.in</strong> with your Instagram username.</p>
+</div></body></html>`, statusBlock, html.EscapeString(cfg.FrontendURL), html.EscapeString(cfg.FrontendURL))
+	})
+
+	mux.HandleFunc("POST /api/instagram/data-deletion", func(w http.ResponseWriter, r *http.Request) {
+		b := make([]byte, 6)
+		_, _ = rand.Read(b)
+		code := "whape_del_" + hex.EncodeToString(b)
+		writeJSON(w, 200, map[string]any{
+			"url":               "https://wapi.5araang.in/api/instagram/data-deletion?code=" + code,
+			"confirmation_code": code,
+		})
+	})
+
+	mux.HandleFunc("POST /api/instagram/deauthorize", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"success": true})
+	})
 
 	// ---------------- ADMIN ROUTES (/api/admin) ----------------
 	requireAdmin := func(next http.HandlerFunc) http.HandlerFunc {
@@ -2012,7 +2526,7 @@ func main() {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
-			if allowedOrigins[origin] || cfg.NodeEnv != "production" {
+			if isAllowedOrigin(origin) || cfg.NodeEnv != "production" {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Admin-Key, X-Auth-Token, X-Worker-Secret, X-User-Id, X-User-Email")

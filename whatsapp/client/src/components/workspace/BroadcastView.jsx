@@ -67,8 +67,12 @@ export default function BroadcastView({
       dailyLimit: Number(dailyLimit) || 100,
       sendNow
     });
-    setWorkspace(res.workspace);
     setSubmitting(false);
+    if (res.ok === false) {
+      if (showToast) showToast(res.error || 'Could not queue broadcast');
+      return;
+    }
+    setWorkspace(res.workspace);
     setName('');
     setMessage('');
     if (showToast) {

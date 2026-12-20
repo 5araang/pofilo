@@ -126,6 +126,7 @@ type Product struct {
 	Description string `json:"description"`
 	ImageURL    string `json:"imageUrl,omitempty"`
 	InStock     bool   `json:"inStock"`
+	StockQty    *int   `json:"stockQty,omitempty"`
 	CreatedAt   string `json:"createdAt"`
 }
 
@@ -489,6 +490,13 @@ func (m *Manager) SaveProduct(rawUID string, p Product) (Product, error) {
 	p.Keyword = clipText(p.Keyword, 60)
 	p.Description = clipText(p.Description, 600)
 	p.ImageURL = safeHTTPURL(p.ImageURL)
+	if p.StockQty != nil {
+		if *p.StockQty < 0 {
+			zero := 0
+			p.StockQty = &zero
+		}
+		p.InStock = *p.StockQty > 0
+	}
 	if p.ID == "" {
 		p.ID = newID("prod")
 		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)

@@ -23,10 +23,11 @@ type FlowSession struct {
 
 // ExecutionAction describes outbound side effects produced by running workflow steps.
 type ExecutionAction struct {
-	Type       string // "reply" | "notify_team" | "ai_reply"
-	Target     string // phone or chatJID (empty = reply to current customer)
+	Type       string           // "reply" | "notify_team" | "ai_reply" | "sheet_sync"
+	Target     string           // phone or chatJID (empty = reply to current customer)
 	Text       string
-	AIPrompt   string // custom prompt for "ai_reply" step
+	AIPrompt   string           // custom prompt for "ai_reply" step
+	SheetRow   *SheetRowPayload // row to append to connected Google Sheet
 	DelaySec   int
 	SourceName string
 }
@@ -539,6 +540,27 @@ func (m *Manager) RunIncomingWorkflow(rawUID, chatKey, phone, pushName, incoming
 				_ = writeJSONAtomic(autoPath, autos)
 
 				actions := executeSteps(matchedAuto, sess.NextStepIndex, trimmed, sess.Collected, sess.ConfirmText)
+				rowType := "question"
+				if sess.WaitingType == "booking" {
+					rowType = "booking"
+				}
+				custName := strings.TrimSpace(pushName)
+				if custName == "" || custName == "." {
+					custName = phone
+				}
+				actions = append(actions, ExecutionAction{
+					Type:       "sheet_sync",
+					SourceName: matchedAuto.Name,
+					SheetRow: &SheetRowPayload{
+						Type:     rowType,
+						Workflow: matchedAuto.Name,
+						Customer: custName,
+						Phone:    phone,
+						Field:    label,
+						Answer:   trimmed,
+						Status:   "Confirmed",
+					},
+				})
 				return actions, matchedAuto.Name
 			}
 		}

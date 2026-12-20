@@ -210,3 +210,24 @@
 .animate-reviews-marquee:hover {
   animation-play-state: paused;
 }
+
+/* Limited Stock Fire SVG Animation */
+@keyframes whapeFlameFlicker {
+  0%, 100% {
+    transform: scale(1) rotate(-2deg) translateY(0);
+    filter: drop-shadow(0 0 2px rgba(234, 88, 12, 0.45));
+  }
+  33% {
+    transform: scale(1.12, 1.06) rotate(3deg) translateY(-1px);
+    filter: drop-shadow(0 0 5px rgba(249, 115, 22, 0.75));
+  }
+  66% {
+    transform: scale(0.95, 1.1) rotate(-3deg) translateY(-0.5px);
+    filter: drop-shadow(0 0 4px rgba(220, 38, 38, 0.6));
+  }
+}
+
+.animate-flame {
+  transform-origin: 50% 85%;
+  animation: whapeFlameFlicker 1.15s ease-in-out infinite;
+}

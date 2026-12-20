@@ -26,6 +26,9 @@ import TeamView from './components/workspace/TeamView';
 import CommunityView from './components/workspace/CommunityView';
 import DeveloperHubView from './components/workspace/DeveloperHubView';
 import AiSettingsView from './components/workspace/AiSettingsView';
+import ConnectorsView from './components/workspace/ConnectorsView';
+import OwnWhatsAppGate from './components/workspace/OwnWhatsAppGate';
+import InstagramView from './components/workspace/InstagramView';
 import {
   fetchWorkspaceOverview,
   loadLocalWorkspace,
@@ -64,7 +67,9 @@ import {
   Code2,
   PanelLeftClose,
   PanelLeftOpen,
-  Bot
+  Bot,
+  Plug,
+  Instagram
 } from 'lucide-react';
 
 export default function App() {
@@ -109,7 +114,14 @@ export default function App() {
   };
 
   const [activeTab, setActiveTabState] = useState(getInitialTab);
-  const [wsSubTab, setWsSubTab] = useState('home'); // 'home', 'automations', 'crm', 'broadcast', 'team', 'community', 'device', 'api', 'upcoming'
+  const [wsSubTab, setWsSubTab] = useState(() => {
+    try {
+      const qTab = new URLSearchParams(window.location.search).get('tab');
+      const allowed = ['home', 'automations', 'ai', 'connectors', 'instagram', 'crm', 'broadcast', 'team', 'community', 'device', 'api', 'upcoming'];
+      if (qTab && allowed.includes(qTab)) return qTab;
+    } catch { }
+    return 'home';
+  });
   const [apiConvertDraft, setApiConvertDraft] = useState(null);
   const [workspaceData, setWorkspaceData] = useState(() => {
     try {
@@ -1019,7 +1031,7 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div className="flex min-h-screen bg-[#FAF9F6] text-[#171614]">
+            <div className="flex min-h-screen bg-[#F1F0EB] text-[#171614]">
               {/* MOBILE SIDEBAR BACKDROP */}
               {mobileSidebarOpen && (
                 <div
@@ -1080,10 +1092,15 @@ export default function App() {
                       },
                       {
                         id: 'ai',
-                        label: 'AI Replies',
+                        label: 'AI Assistant',
                         icon: Bot,
-                        badge: 'Low-cost',
-                        badgeGreen: true
+                        badge: null
+                      },
+                      {
+                        id: 'connectors',
+                        label: 'Connectors',
+                        icon: Plug,
+                        badge: null
                       },
                       {
                         id: 'crm',
@@ -1100,6 +1117,13 @@ export default function App() {
                         icon: Smartphone,
                         badge: hasOwnDevice ? 'Live' : 'Link',
                         badgeGreen: hasOwnDevice
+                      },
+                      {
+                        id: 'instagram',
+                        label: 'Instagram',
+                        icon: Instagram,
+                        badge: 'Beta',
+                        badgeGreen: true
                       }
                     ].map((item) => {
                       const Icon = item.icon;
@@ -1181,7 +1205,7 @@ export default function App() {
                   {!sidebarCollapsed && (
                     <div className="p-2.5 rounded-xl bg-white border border-[#EAE8E1] space-y-1.5">
                       <div className="flex items-center justify-between text-[10.5px]">
-                        <span className="font-mono text-[#7D7A72] uppercase">Quota</span>
+                        <span className="font-mono text-[#7D7A72] uppercase">API Key Quota</span>
                         <span className="font-semibold text-[#171614] font-mono">{msgsToday} / {isUnlimited ? '∞' : dailyLimit.toLocaleString()}</span>
                       </div>
                       <div className="h-1.5 w-full bg-[#F0EFEA] rounded-full overflow-hidden">
@@ -1257,8 +1281,8 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* WORKSPACE CONTENT BODY */}
-                <div className={`p-4 sm:p-6 ${wsSubTab === 'automations' ? 'max-w-[1440px]' : 'max-w-6xl'} mx-auto w-full flex-1`}>
+                {/* WORKSPACE CONTENT BODY — Full width next to sidebar */}
+                <div className="p-3 sm:p-4 w-full flex-1">
                   {wsSubTab === 'home' && (
                     <WorkspaceHome
                       user={user}
@@ -1279,59 +1303,90 @@ export default function App() {
                   )}
 
                   {wsSubTab === 'automations' && (
-                    <AutomationsView
-                      user={user}
-                      workspace={workspaceData}
-                      setWorkspace={setWorkspaceData}
-                      onConvertToApi={handleOpenConvertToApi}
-                      showToast={showToast}
-                    />
+                    hasOwnDevice ? (
+                      <AutomationsView
+                        user={user}
+                        workspace={workspaceData}
+                        setWorkspace={setWorkspaceData}
+                        onConvertToApi={handleOpenConvertToApi}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="Automations" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
                   )}
 
                   {wsSubTab === 'ai' && (
-                    <AiSettingsView
-                      onNavigate={(tab) => setWsSubTab(tab)}
+                    hasOwnDevice ? (
+                      <AiSettingsView
+                        onNavigate={(tab) => setWsSubTab(tab)}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="AI Assistant" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
+                  )}
+
+                  {wsSubTab === 'connectors' && (
+                    <ConnectorsView
+                      workspace={workspaceData}
                       showToast={showToast}
                     />
                   )}
 
                   {wsSubTab === 'crm' && (
-                    <CrmChatsView
-                      user={user}
-                      workspace={workspaceData}
-                      setWorkspace={setWorkspaceData}
-                      activeApiKey={activeTestKey}
-                      showToast={showToast}
-                    />
+                    hasOwnDevice ? (
+                      <CrmChatsView
+                        user={user}
+                        workspace={workspaceData}
+                        setWorkspace={setWorkspaceData}
+                        activeApiKey={activeTestKey}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="CRM Chats & Catalog" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
                   )}
 
                   {wsSubTab === 'broadcast' && (
-                    <BroadcastView
-                      user={user}
-                      workspace={workspaceData}
-                      setWorkspace={setWorkspaceData}
-                      onNavigate={(tab) => setWsSubTab(tab)}
-                      showToast={showToast}
-                    />
+                    hasOwnDevice ? (
+                      <BroadcastView
+                        user={user}
+                        workspace={workspaceData}
+                        setWorkspace={setWorkspaceData}
+                        onNavigate={(tab) => setWsSubTab(tab)}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="Broadcast" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
                   )}
 
                   {wsSubTab === 'team' && (
-                    <TeamView
-                      user={user}
-                      workspace={workspaceData}
-                      setWorkspace={setWorkspaceData}
-                      activeApiKey={activeTestKey}
-                      showToast={showToast}
-                    />
+                    hasOwnDevice ? (
+                      <TeamView
+                        user={user}
+                        workspace={workspaceData}
+                        setWorkspace={setWorkspaceData}
+                        activeApiKey={activeTestKey}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="Team" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
                   )}
 
                   {wsSubTab === 'community' && (
-                    <CommunityView
-                      user={user}
-                      workspace={workspaceData}
-                      setWorkspace={setWorkspaceData}
-                      showToast={showToast}
-                    />
+                    hasOwnDevice ? (
+                      <CommunityView
+                        user={user}
+                        workspace={workspaceData}
+                        setWorkspace={setWorkspaceData}
+                        showToast={showToast}
+                      />
+                    ) : (
+                      <OwnWhatsAppGate feature="Community" onNavigate={(tab) => setWsSubTab(tab)} />
+                    )
                   )}
 
                   {wsSubTab === 'device' && (
@@ -1340,6 +1395,10 @@ export default function App() {
                       stats={stats}
                       onStatusChange={fetchData}
                     />
+                  )}
+
+                  {wsSubTab === 'instagram' && (
+                    <InstagramView showToast={showToast} />
                   )}
 
                   {wsSubTab === 'api' && (

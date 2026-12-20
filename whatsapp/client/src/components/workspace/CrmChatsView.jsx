@@ -68,6 +68,7 @@ export default function CrmChatsView({
     keyword: '',
     description: '',
     imageUrl: '',
+    stockQty: '',
     inStock: true
   });
 
@@ -145,15 +146,18 @@ export default function CrmChatsView({
   const handleSaveProduct = async (e) => {
     e.preventDefault();
     if (!prodForm.name.trim() || !prodForm.price.trim()) return;
+    const hasQty = prodForm.stockQty !== '' && prodForm.stockQty !== null && prodForm.stockQty !== undefined;
+    const parsedQty = hasQty ? Math.max(0, parseInt(prodForm.stockQty, 10) || 0) : undefined;
     const nextWs = await saveWorkspaceProduct(userId, workspace, {
       ...prodForm,
       name: prodForm.name.trim(),
       price: prodForm.price.trim(),
       imageUrl: safeHttpUrl(prodForm.imageUrl),
-      keyword: prodForm.keyword.trim() || prodForm.name.trim().toLowerCase().split(' ')[0]
+      keyword: prodForm.keyword.trim() || prodForm.name.trim().toLowerCase().split(' ')[0],
+      ...(parsedQty !== undefined ? { stockQty: parsedQty, inStock: parsedQty > 0 } : { inStock: true })
     });
     setWorkspace(nextWs);
-    setProdForm({ name: '', price: '', category: '', keyword: '', description: '', imageUrl: '', inStock: true });
+    setProdForm({ name: '', price: '', category: '', keyword: '', description: '', imageUrl: '', stockQty: '', inStock: true });
     if (showToast) showToast('Product added to catalog');
   };
 
@@ -538,7 +542,7 @@ export default function CrmChatsView({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11.5px] font-medium text-[#66635B] mb-1">Auto-reply keyword</label>
                 <input
@@ -557,6 +561,17 @@ export default function CrmChatsView({
                   onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}
                   placeholder="Shirts"
                   className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] text-xs outline-none focus:border-[#171614] focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-medium text-[#66635B] mb-1">Stock qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={prodForm.stockQty}
+                  onChange={(e) => setProdForm({ ...prodForm, stockQty: e.target.value })}
+                  placeholder="e.g. 5"
+                  className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] text-xs font-mono outline-none focus:border-[#171614] focus:bg-white"
                 />
               </div>
             </div>
@@ -604,7 +619,39 @@ export default function CrmChatsView({
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[14px] font-semibold text-[#171614] truncate">{p.name}</div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="text-[14px] font-semibold text-[#171614] truncate">{p.name}</div>
+                      {typeof p.stockQty === 'number' && p.stockQty > 0 && p.stockQty < 10 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-[10.5px] font-semibold">
+                          <svg
+                            viewBox="0 0 24 24"
+                            className="w-3.5 h-3.5 animate-flame shrink-0"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M12.5 2.5C12.5 2.5 17 6.2 17 11.2C17 14.4 14.9 16.9 12 17.5C12.9 16.3 13.2 14.8 12.6 13.4C12 12 10.6 11.2 10.6 11.2C10.6 11.2 10.7 13.1 9.5 14.4C8.8 15.2 8.4 16.2 8.6 17.2C6.8 16 5.8 13.9 5.8 11.6C5.8 8.3 8.1 5.9 9.7 4.4C9.5 6.1 10.3 7.5 11.3 8.1C11.1 5.8 11.7 3.9 12.5 2.5Z"
+                              fill="#F97316"
+                            />
+                            <path
+                              d="M12 10.2C12 10.2 14.5 12.3 14.5 15.1C14.5 17.2 13.1 19 11.2 19.6C10.1 19.9 8.9 19.6 8.1 18.8C7.4 18 7.2 16.8 7.6 15.7C8 14.6 9.1 13.7 9.6 12.6C9.9 13.6 10.6 14.3 11.3 14.5C11.1 12.9 11.4 11.3 12 10.2Z"
+                              fill="#FACC15"
+                            />
+                          </svg>
+                          <span>Limited Stock · {p.stockQty} left</span>
+                        </span>
+                      )}
+                      {typeof p.stockQty === 'number' && p.stockQty === 0 && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 text-[10.5px] font-semibold">
+                          Out of Stock
+                        </span>
+                      )}
+                      {typeof p.stockQty === 'number' && p.stockQty >= 10 && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#EDF9F2] border border-[#CBEFD9] text-[#128C4A] text-[10.5px] font-medium">
+                          In Stock ({p.stockQty})
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[13px] font-semibold text-[#128C4A] mt-0.5">{p.price}</div>
                     {p.description && <p className="text-[11.5px] text-[#7D7A72] line-clamp-2 mt-1">{p.description}</p>}
                   </div>

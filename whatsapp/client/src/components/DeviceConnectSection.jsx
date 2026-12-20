@@ -205,10 +205,11 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
       {/* Top Header */}
       <div className="border-b border-[#E5E5E5] pb-5">
         <div className="flex items-center gap-2 mb-1">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1916]">WhatsApp Device</h2>
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1916]">Personal &amp; Business WhatsApp</h2>
         </div>
         <p className="text-[13px] text-[#6B6860] leading-relaxed">
-          Use our Shared Gateway ({sharedLimitText}) or link your own WhatsApp to unlock <span className="font-semibold text-[#1A1916]">{ownLimitText}</span>.
+          Whape Shared WhatsApp supports <strong className="text-[#1A1916]">API Key requests only</strong> ({sharedLimitText}).
+          Connect your <strong className="text-[#1A1916]">Personal WhatsApp or WhatsApp Business</strong> to unlock Automations, AI Assistant, CRM Chats, Broadcast, Team &amp; Community (with zero API quota deduction) plus <strong className="text-[#1A1916]">{ownLimitText} API Key quota</strong>.
         </p>
       </div>
 
@@ -229,7 +230,7 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
                 </span>
               </div>
               <p className="text-xs text-[#0F9B4B] mt-0.5">
-                All messages from your API keys send directly through your own isolated WhatsApp session.
+                Automations, AI Assistant, CRM Chats, Broadcast, Team &amp; Community run directly on your Personal / Business WhatsApp without using your API Key quota.
               </p>
             </div>
           </div>
@@ -365,7 +366,7 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
                 </h4>
                 <ol className="text-xs text-[#6B6860] space-y-2.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    Open <strong>WhatsApp</strong> on your mobile phone.
+                    Open <strong>WhatsApp</strong> or <strong>WhatsApp Business</strong> on your mobile phone.
                   </li>
                   <li>
                     Tap <strong>Menu</strong> (Android ⋮) or <strong>Settings</strong> (iPhone ⚙️) &gt; <strong>Linked Devices</strong>.
@@ -398,17 +399,18 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
           </div>
         </div>
       ) : (
-        /* STATE 3: SHARED GATEWAY (Default) */
+        /* STATE 3: SHARED GATEWAY (Default — API Key Only) */
         <div className="p-5 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h4 className="text-sm font-semibold text-[#1A1916] flex items-center gap-2 flex-wrap">
-              <span>Shared Gateway Active</span>
+              <span>Whape Shared WhatsApp (API Key Only)</span>
               <span className="text-[11px] font-mono text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded font-bold">
-                {sharedLimitText} ({isPro ? 'Pro' : isBasic ? 'Basic' : 'Free'})
+                {sharedLimitText} API Quota ({isPro ? 'Pro' : isBasic ? 'Basic' : 'Free'})
               </span>
             </h4>
             <p className="text-xs text-[#6B6860] leading-relaxed max-w-2xl">
-              Sending through our Shared Admin Pool. Link your own WhatsApp below to unlock <strong className="text-[#1A1916]">{ownLimitText}</strong> and send directly from your number.
+              Whape Shared WhatsApp only supports <strong className="text-[#1A1916]">API Key</strong> calls.
+              Link your <strong className="text-[#1A1916]">Personal WhatsApp or WhatsApp Business</strong> below to unlock Automations, CRM Chats, Broadcast, Team &amp; Community (no API quota used) and boost API Key quota to <strong className="text-[#1A1916]">{ownLimitText}</strong>.
             </p>
           </div>
 
@@ -417,7 +419,7 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
             className="px-5 py-2.5 rounded-lg bg-[#1A1916] hover:bg-[#2C2B27] text-white text-xs font-medium transition-all shadow-sm flex items-center gap-2 shrink-0 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>Link Own WhatsApp ({ownLimitText})</span>
+            <span>Link Personal / Business WhatsApp</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

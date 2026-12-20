@@ -28,11 +28,41 @@ type Config struct {
 	BasicPriceINR     float64
 	ProPriceINR       float64
 	AIDefaultProvider string
-	GroqAPIKey        string
-	GeminiAPIKey      string
-	OpenAIAPIKey      string
-	DeepSeekAPIKey    string
-	OpenRouterAPIKey  string
+	AIPricePerReply   float64
+	GroqAPIKeys       []string
+	GeminiAPIKeys     []string
+	OpenAIAPIKeys     []string
+	DeepSeekAPIKeys    []string
+	OpenRouterAPIKeys  []string
+	GoogleClientID         string
+	GoogleClientSecret     string
+	GoogleRedirectURI      string
+	FrontendURL            string
+	MetaAppID              string
+	MetaAppSecret          string
+	MetaConfigID           string
+	MetaWebhookVerifyToken string
+	MetaGraphVersion       string
+	MetaRedirectURI        string
+}
+
+func parseKeyList(multiEnv, singleEnv string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	addRaw := func(raw string) {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == '\n' || r == ';'
+		}) {
+			k := strings.TrimSpace(part)
+			if k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	addRaw(os.Getenv(multiEnv))
+	addRaw(os.Getenv(singleEnv))
+	return out
 }
 
 func Load() *Config {
@@ -63,6 +93,10 @@ func Load() *Config {
 	if err != nil {
 		proPrice = 299
 	}
+	aiPrice, err := strconv.ParseFloat(getEnv("AI_PRICE_PER_REPLY_INR", "0.10"), 64)
+	if err != nil || aiPrice < 0 {
+		aiPrice = 0.10
+	}
 
 	return &Config{
 		Port:              getEnv("PORT", "3100"),
@@ -80,13 +114,33 @@ func Load() *Config {
 		MerchantName:      getEnv("MERCHANT_NAME", "Whape"),
 		BasicPriceINR:     basicPrice,
 		ProPriceINR:       proPrice,
-		AIDefaultProvider: strings.ToLower(getEnv("AI_DEFAULT_PROVIDER", "groq")),
-		GroqAPIKey:        strings.TrimSpace(os.Getenv("GROQ_API_KEY")),
-		GeminiAPIKey:      strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		OpenAIAPIKey:      strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		DeepSeekAPIKey:    strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")),
-		OpenRouterAPIKey:  strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+		AIDefaultProvider: strings.ToLower(getEnv("AI_DEFAULT_PROVIDER", "openrouter")),
+		AIPricePerReply:   aiPrice,
+		GroqAPIKeys:       parseKeyList("GROQ_API_KEYS", "GROQ_API_KEY"),
+		GeminiAPIKeys:     parseKeyList("GEMINI_API_KEYS", "GEMINI_API_KEY"),
+		OpenAIAPIKeys:     parseKeyList("OPENAI_API_KEYS", "OPENAI_API_KEY"),
+		DeepSeekAPIKeys:    parseKeyList("DEEPSEEK_API_KEYS", "DEEPSEEK_API_KEY"),
+		OpenRouterAPIKeys:  parseKeyList("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY"),
+		GoogleClientID:         firstNonEmptyEnv("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_CLIENT_ID"),
+		GoogleClientSecret:     firstNonEmptyEnv("GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET"),
+		GoogleRedirectURI:      getEnv("GOOGLE_OAUTH_REDIRECT_URI", "https://wapi.5araang.in/api/workspace/connectors/google/callback"),
+		FrontendURL:            strings.TrimRight(getEnv("FRONTEND_URL", "https://whape.5araang.in"), "/"),
+		MetaAppID:              firstNonEmptyEnv("META_APP_ID", "INSTAGRAM_APP_ID"),
+		MetaAppSecret:          firstNonEmptyEnv("META_APP_SECRET", "INSTAGRAM_APP_SECRET"),
+		MetaConfigID:           firstNonEmptyEnv("META_LOGIN_CONFIG_ID", "META_CONFIG_ID"),
+		MetaWebhookVerifyToken: firstNonEmptyEnv("META_WEBHOOK_VERIFY_TOKEN", "WEBHOOK_VERIFY_TOKEN"),
+		MetaGraphVersion:       getEnv("META_GRAPH_VERSION", "v27.0"),
+		MetaRedirectURI:        getEnv("META_REDIRECT_URI", "https://wapi.5araang.in/api/workspace/instagram/callback"),
 	}
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func getEnv(key, fallback string) string {

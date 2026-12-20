@@ -155,7 +155,7 @@ export default function WorkspaceHome({
                   : 'bg-[#FAF9F6] text-[#66635B] border-[#EAE8E1]'
               }`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${hasOwnDevice ? 'bg-[#25D366]' : 'bg-[#B0AEA8]'}`} />
-                {hasOwnDevice ? `WhatsApp Live · ${connectedPhone || 'Own Device'}` : 'Shared Gateway · Connect Own WA'}
+                {hasOwnDevice ? `Personal / Business WA Live · ${connectedPhone || 'Own Device'}` : 'Whape Shared · API Key Only'}
               </span>
             </div>
             <div className="flex items-center gap-2.5 mt-1 text-[12px] text-[#7D7A72] flex-wrap">
@@ -195,7 +195,7 @@ export default function WorkspaceHome({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-2xl bg-white border border-[#EAE8E1] p-4 sm:p-5">
           <div className="flex items-center justify-between text-[12px] text-[#7D7A72]">
-            <span>Sent today</span>
+            <span>API Key quota today</span>
             <Send className="w-3.5 h-3.5 text-[#9A968C]" />
           </div>
           <div className="mt-2.5 flex items-baseline gap-2">
@@ -206,6 +206,9 @@ export default function WorkspaceHome({
               / {isUnlimited ? '∞' : dailyLimit.toLocaleString()}
             </span>
           </div>
+          <p className="text-[10.5px] text-[#9A968C] mt-1">
+            API Key only · CRM &amp; Automations use your own WA
+          </p>
         </div>
 
         <button
@@ -381,16 +384,29 @@ export default function WorkspaceHome({
 
             <div className="pt-1 flex items-center justify-between gap-3 flex-wrap">
               <span className="text-[11.5px] text-[#9A968C]">
-                Sends via {hasOwnDevice ? 'your connected WhatsApp' : 'Whape shared gateway'}
+                {hasOwnDevice
+                  ? 'Sends directly via your Personal / Business WhatsApp (no API quota used)'
+                  : 'Connect Personal WhatsApp or WhatsApp Business to send Workspace messages (Whape Shared is API Key only)'}
               </span>
-              <button
-                type="submit"
-                disabled={sending}
-                className="px-5 py-2.5 rounded-xl bg-[#171614] hover:bg-[#2B2A27] disabled:opacity-60 text-white text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
-              >
-                {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>{sending ? 'Sending...' : 'Send message'}</span>
-              </button>
+              {hasOwnDevice ? (
+                <button
+                  type="submit"
+                  disabled={sending}
+                  className="px-5 py-2.5 rounded-xl bg-[#171614] hover:bg-[#2B2A27] disabled:opacity-60 text-white text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>{sending ? 'Sending...' : 'Send message'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('device')}
+                  className="px-4 py-2.5 rounded-xl bg-[#128C4A] hover:bg-[#0F763E] text-white text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Connect Personal / Business WA</span>
+                </button>
+              )}
             </div>
           </form>
         </div>
