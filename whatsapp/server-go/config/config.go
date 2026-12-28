@@ -40,6 +40,8 @@ type Config struct {
 	FrontendURL            string
 	MetaAppID              string
 	MetaAppSecret          string
+	InstagramAppID         string
+	InstagramAppSecret     string
 	MetaConfigID           string
 	MetaWebhookVerifyToken string
 	MetaGraphVersion       string
@@ -127,6 +129,8 @@ func Load() *Config {
 		FrontendURL:            strings.TrimRight(getEnv("FRONTEND_URL", "https://whape.5araang.in"), "/"),
 		MetaAppID:              firstNonEmptyEnv("META_APP_ID", "INSTAGRAM_APP_ID"),
 		MetaAppSecret:          firstNonEmptyEnv("META_APP_SECRET", "INSTAGRAM_APP_SECRET"),
+		InstagramAppID:         firstNonEmptyEnv("INSTAGRAM_APP_ID", "META_APP_ID"),
+		InstagramAppSecret:     firstNonEmptyEnv("INSTAGRAM_APP_SECRET", "META_APP_SECRET"),
 		MetaConfigID:           firstNonEmptyEnv("META_LOGIN_CONFIG_ID", "META_CONFIG_ID"),
 		MetaWebhookVerifyToken: firstNonEmptyEnv("META_WEBHOOK_VERIFY_TOKEN", "WEBHOOK_VERIFY_TOKEN"),
 		MetaGraphVersion:       getEnv("META_GRAPH_VERSION", "v27.0"),

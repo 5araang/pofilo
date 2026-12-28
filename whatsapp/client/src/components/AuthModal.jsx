@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api';
+import { META_APP_REVIEW_MODE } from '../lib/reviewMode';
 import {
   ArrowRight,
   RefreshCw,
@@ -274,7 +275,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess, initialTab =
           {step === 'identifier' && 'Sign in with email or phone number'}
           {step === 'profile' && 'Add your email, phone number, and username'}
           {step === 'address' && 'Optional now — required before payment if you upgrade'}
-          {step === 'otp' && 'Check your email or WhatsApp for the 6-digit code'}
+          {step === 'otp' && (META_APP_REVIEW_MODE ? 'Check your email for the 6-digit verification code' : 'Check your email or WhatsApp for the 6-digit code')}
         </p>
 
         {error && (
@@ -465,7 +466,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess, initialTab =
                 maxLength={6}
                 value={phoneOtp}
                 onChange={(e) => setPhoneOtp(e.target.value.replace(/\D/g, ''))}
-                placeholder="WhatsApp code"
+                placeholder={META_APP_REVIEW_MODE ? 'Verification code' : 'WhatsApp code'}
                 className="w-full py-3 bg-[#EDF9F2]/40 border border-[#CBEFD9] rounded-xl text-[#171614] text-xl font-mono text-center tracking-[8px] outline-none focus:border-[#128C4A]"
               />
             )}

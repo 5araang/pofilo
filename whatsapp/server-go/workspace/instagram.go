@@ -267,9 +267,6 @@ func (m *Manager) SaveInstagramRule(rawUID string, rule InstagramRule) (Instagra
 	cfg := readJSONFile(path, defaultInstagramConfig())
 
 	if rule.ID == "" {
-		if len(cfg.Rules) >= 100 {
-			return cfg, rule, fmt.Errorf("maximum of 100 Instagram rules reached")
-		}
 		rule.ID = newID("igr")
 		rule.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 		cfg.Rules = append([]InstagramRule{rule}, cfg.Rules...)
@@ -329,6 +326,8 @@ func signIGState(payload, secret string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// BuildInstagramAuthURL builds Meta's official Instagram API (Unified Login) OAuth URL
+// using the app's Instagram-Login-compatible configuration ID (no Facebook Page required).
 func (m *Manager) BuildInstagramAuthURL(rawUID, jwtSecret, appID, configID, redirectURI, graphVersion, returnOrigin string) (string, error) {
 	uid := SanitizeUserID(rawUID)
 	if uid == "" {
@@ -336,9 +335,6 @@ func (m *Manager) BuildInstagramAuthURL(rawUID, jwtSecret, appID, configID, redi
 	}
 	if strings.TrimSpace(appID) == "" {
 		return "", fmt.Errorf("META_APP_ID is not configured on the server yet")
-	}
-	if graphVersion == "" {
-		graphVersion = "v27.0"
 	}
 
 	nonce := make([]byte, 8)
@@ -348,21 +344,22 @@ func (m *Manager) BuildInstagramAuthURL(rawUID, jwtSecret, appID, configID, redi
 	encodedPayload := base64.RawURLEncoding.EncodeToString([]byte(rawPayload))
 	state := encodedPayload + "." + signIGState(encodedPayload, jwtSecret)
 
+	// Official Meta Instagram API (Unified Login — Instagram Login Compatible)
 	params := url.Values{}
-	params.Set("client_id", appID)
+	params.Set("client_id", strings.TrimSpace(appID))
+	if strings.TrimSpace(configID) != "" {
+		params.Set("config_id", strings.TrimSpace(configID))
+	} else {
+		params.Set("scope", "instagram_basic,instagram_manage_comments,instagram_manage_messages")
+	}
+	params.Set("display", "popup")
+	params.Set("override_default_response_type", "true")
 	params.Set("redirect_uri", redirectURI)
 	params.Set("response_type", "code")
 	params.Set("state", state)
-	if strings.TrimSpace(configID) != "" {
-		// Meta Facebook Login for Business (Unified Login) configuration
-		params.Set("config_id", strings.TrimSpace(configID))
-		params.Set("override_default_response_type", "true")
-	} else {
-		// Minimal 3 permissions for App Review
-		params.Set("scope", "instagram_basic,instagram_manage_comments,instagram_manage_messages")
-	}
+	params.Set("prompt", "login")
 
-	return fmt.Sprintf("https://www.facebook.com/%s/dialog/oauth?%s", graphVersion, params.Encode()), nil
+	return "https://www.facebook.com/dialog/oauth?" + params.Encode(), nil
 }
 
 func VerifyInstagramState(state, jwtSecret string) (string, string, error) {
@@ -397,11 +394,25 @@ func VerifyInstagramState(state, jwtSecret string) (string, string, error) {
 	return uid, returnOrigin, nil
 }
 
+func isInstagramLoginToken(tok string) bool {
+	t := strings.TrimSpace(tok)
+	return strings.HasPrefix(t, "IG") || strings.HasPrefix(t, "ig")
+}
+
 func graphRequest(graphVersion, path, method, accessToken, contentType string, body io.Reader) ([]byte, int, error) {
 	if graphVersion == "" {
-		graphVersion = "v27.0"
+		graphVersion = "v22.0"
 	}
-	endpoint := fmt.Sprintf("https://graph.facebook.com/%s/%s", graphVersion, strings.TrimLeft(path, "/"))
+	host := "https://graph.facebook.com"
+	ver := graphVersion
+	if isInstagramLoginToken(accessToken) {
+		host = "https://graph.instagram.com"
+		// graph.instagram.com uses v22.0 / v21.0
+		if ver == "" {
+			ver = "v22.0"
+		}
+	}
+	endpoint := fmt.Sprintf("%s/%s/%s", host, ver, strings.TrimLeft(path, "/"))
 	req, err := http.NewRequest(method, endpoint, body)
 	if err != nil {
 		return nil, 0, err
@@ -446,6 +457,38 @@ type discoveredIGAccount struct {
 
 // discoverInstagramAccount inspects an access token via Graph API to locate the Instagram Business/Creator ID.
 func discoverInstagramAccount(graphVersion, accessToken, explicitIGID string) (*discoveredIGAccount, error) {
+	// 0. For Instagram Login tokens (IGAA.../IGQ...), query graph.instagram.com/me FIRST to get exact user_id
+	if isInstagramLoginToken(accessToken) {
+		req, _ := http.NewRequest("GET", "https://graph.instagram.com/v22.0/me?fields=user_id,id,username,name,profile_picture_url", nil)
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		client := &http.Client{Timeout: 12 * time.Second}
+		if resp, rErr := client.Do(req); rErr == nil {
+			rb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<18))
+			resp.Body.Close()
+			if resp.StatusCode < 400 {
+				var igMe struct {
+					UserID            string `json:"user_id"`
+					ID                string `json:"id"`
+					Username          string `json:"username"`
+					Name              string `json:"name"`
+					ProfilePictureURL string `json:"profile_picture_url"`
+				}
+				if json.Unmarshal(rb, &igMe) == nil && (igMe.UserID != "" || igMe.ID != "") {
+					id := igMe.UserID
+					if id == "" {
+						id = igMe.ID
+					}
+					return &discoveredIGAccount{
+						ID:                id,
+						Username:          igMe.Username,
+						Name:              igMe.Name,
+						ProfilePictureURL: igMe.ProfilePictureURL,
+					}, nil
+				}
+			}
+		}
+	}
+
 	// 1. If explicit IG ID provided, query it directly
 	if strings.TrimSpace(explicitIGID) != "" {
 		data, status, err := graphRequest(graphVersion, url.PathEscape(strings.TrimSpace(explicitIGID))+"?fields=id,username,name,profile_picture_url", "GET", accessToken, "", nil)
@@ -553,15 +596,51 @@ func subscribeIGAccountWebhooks(graphVersion, igID, accessToken string) bool {
 	return err == nil && status < 400
 }
 
+func extractIGIDFromDebugToken(graphVersion, accessToken, appID, appSecret string) string {
+	if appID == "" || appSecret == "" || accessToken == "" {
+		return ""
+	}
+	q := url.Values{}
+	q.Set("input_token", accessToken)
+	q.Set("access_token", appID+"|"+appSecret)
+	data, status, err := graphRequest(graphVersion, "debug_token?"+q.Encode(), "GET", "", "", nil)
+	if err != nil || status >= 400 {
+		return ""
+	}
+	var dbg struct {
+		Data struct {
+			GranularScopes []struct {
+				Scope     string   `json:"scope"`
+				TargetIDs []string `json:"target_ids"`
+			} `json:"granular_scopes"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(data, &dbg) != nil {
+		return ""
+	}
+	for _, gs := range dbg.Data.GranularScopes {
+		if strings.HasPrefix(gs.Scope, "instagram_") && len(gs.TargetIDs) > 0 && strings.TrimSpace(gs.TargetIDs[0]) != "" {
+			return strings.TrimSpace(gs.TargetIDs[0])
+		}
+	}
+	return ""
+}
+
 func (m *Manager) ExchangeInstagramCode(rawUID, code, appID, appSecret, redirectURI, graphVersion, jwtSecret string) (InstagramConfig, error) {
 	if graphVersion == "" {
 		graphVersion = "v27.0"
 	}
+	cleanCode := strings.TrimSuffix(strings.TrimSpace(code), "#_")
+	if cleanCode == "" {
+		return defaultInstagramConfig(), fmt.Errorf("missing authorization code")
+	}
+
+	// Step 1: Exchange authorization code via Meta Graph API (Unified Login returns SUAT / access_token)
 	q := url.Values{}
-	q.Set("client_id", appID)
-	q.Set("client_secret", appSecret)
+	q.Set("client_id", strings.TrimSpace(appID))
+	q.Set("client_secret", strings.TrimSpace(appSecret))
 	q.Set("redirect_uri", redirectURI)
-	q.Set("code", code)
+	q.Set("code", cleanCode)
 
 	data, status, err := graphRequest(graphVersion, "oauth/access_token?"+q.Encode(), "GET", "", "", nil)
 	if err != nil {
@@ -573,29 +652,37 @@ func (m *Manager) ExchangeInstagramCode(rawUID, code, appID, appSecret, redirect
 	}
 	_ = json.Unmarshal(data, &tok)
 	if status >= 400 || tok.AccessToken == "" {
-		return defaultInstagramConfig(), fmt.Errorf("Meta authorization failed: %s", parseGraphError(data, status))
+		return defaultInstagramConfig(), fmt.Errorf("Instagram login failed: %s", parseGraphError(data, status))
 	}
 
-	// Best-effort upgrade to long-lived token (60 days; SUAT tokens stay non-expiring)
-	llq := url.Values{}
-	llq.Set("grant_type", "fb_exchange_token")
-	llq.Set("client_id", appID)
-	llq.Set("client_secret", appSecret)
-	llq.Set("fb_exchange_token", tok.AccessToken)
-	if llData, llStatus, llErr := graphRequest(graphVersion, "oauth/access_token?"+llq.Encode(), "GET", "", "", nil); llErr == nil && llStatus < 400 {
-		var llTok struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int    `json:"expires_in"`
-		}
-		if json.Unmarshal(llData, &llTok) == nil && llTok.AccessToken != "" {
-			tok.AccessToken = llTok.AccessToken
-			if llTok.ExpiresIn > 0 {
-				tok.ExpiresIn = llTok.ExpiresIn
+	accessToken := tok.AccessToken
+	expiresIn := tok.ExpiresIn
+
+	// Step 2: Best-effort upgrade to long-lived token if short-lived (SUAT tokens never expire)
+	if expiresIn > 0 && expiresIn < 86400*7 {
+		llq := url.Values{}
+		llq.Set("grant_type", "fb_exchange_token")
+		llq.Set("client_id", strings.TrimSpace(appID))
+		llq.Set("client_secret", strings.TrimSpace(appSecret))
+		llq.Set("fb_exchange_token", accessToken)
+		if llData, llStatus, llErr := graphRequest(graphVersion, "oauth/access_token?"+llq.Encode(), "GET", "", "", nil); llErr == nil && llStatus < 400 {
+			var llTok struct {
+				AccessToken string `json:"access_token"`
+				ExpiresIn   int    `json:"expires_in"`
+			}
+			if json.Unmarshal(llData, &llTok) == nil && llTok.AccessToken != "" {
+				accessToken = llTok.AccessToken
+				if llTok.ExpiresIn > 0 {
+					expiresIn = llTok.ExpiresIn
+				}
 			}
 		}
 	}
 
-	return m.ConnectInstagramWithToken(rawUID, tok.AccessToken, "", tok.ExpiresIn, graphVersion, jwtSecret)
+	// Step 3: Extract the exact authorized Instagram Account ID from debug_token granular_scopes (works even with NO Facebook Page!)
+	explicitIGID := extractIGIDFromDebugToken(graphVersion, accessToken, appID, appSecret)
+
+	return m.ConnectInstagramWithToken(rawUID, accessToken, explicitIGID, expiresIn, graphVersion, jwtSecret)
 }
 
 func (m *Manager) ConnectInstagramWithToken(rawUID, accessToken, explicitIGID string, expiresIn int, graphVersion, jwtSecret string) (InstagramConfig, error) {

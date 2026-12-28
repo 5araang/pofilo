@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
+import { META_APP_REVIEW_MODE } from '../../lib/reviewMode'
 import {
   detectIdentifierType,
   normalizePhoneDisplay,
@@ -475,7 +476,9 @@ export function LoginPage({ mode, onAuthSuccess, onBack }: LoginPageProps) {
         <div className="absolute bottom-8 left-8 right-8 text-white z-10">
           <h2 className="text-2xl font-bold tracking-tight">Whape</h2>
           <p className="text-white/80 text-sm mt-1">
-            WhatsApp Automation Workspace, CRM &amp; Messaging API
+            {META_APP_REVIEW_MODE
+              ? 'Instagram Comment-to-DM & Social Automation Workspace'
+              : 'WhatsApp Automation Workspace, CRM & Messaging API'}
           </p>
         </div>
       </div>
@@ -539,7 +542,11 @@ export function LoginPage({ mode, onAuthSuccess, onBack }: LoginPageProps) {
                 <span>{successMsg}</span>
               </div>
               <p className="text-[11px] text-[#128C4A]/80 pl-6">
-                Check your <strong>Email Inbox / Spam</strong> (or WhatsApp if linked).
+                {META_APP_REVIEW_MODE ? (
+                  <>Check your <strong>Email Inbox / Spam</strong> for your 6-digit code.</>
+                ) : (
+                  <>Check your <strong>Email Inbox / Spam</strong> (or WhatsApp if linked).</>
+                )}
               </p>
             </div>
           )}
@@ -884,7 +891,7 @@ export function LoginPage({ mode, onAuthSuccess, onBack }: LoginPageProps) {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="block text-xs font-mono uppercase tracking-wider text-[#128C4A]">
-                      WhatsApp Code (sent by Whape)
+                      {META_APP_REVIEW_MODE ? 'Phone Verification Code' : 'WhatsApp Code (sent by Whape)'}
                     </label>
                     <span className="text-[11px] font-mono text-[#7D7A72]">{phone}</span>
                   </div>
@@ -894,13 +901,13 @@ export function LoginPage({ mode, onAuthSuccess, onBack }: LoginPageProps) {
                     maxLength={6}
                     value={phoneOtp}
                     onChange={(e) => setPhoneOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="6-digit WhatsApp code"
+                    placeholder={META_APP_REVIEW_MODE ? '6-digit verification code' : '6-digit WhatsApp code'}
                     className="w-full h-12 px-4 text-center font-mono text-xl font-semibold tracking-[8px] text-[#171614] bg-[#EDF9F2]/40 border border-[#CBEFD9] rounded-xl focus:border-[#128C4A] outline-none"
                   />
                 </div>
               )}
 
-              {!requirePhoneOtp && phoneOtpSent && (
+              {!requirePhoneOtp && phoneOtpSent && !META_APP_REVIEW_MODE && (
                 <p className="text-[11.5px] text-[#128C4A] text-center">
                   Also sent to your WhatsApp ({phone}) by Whape — you can enter either code above.
                 </p>

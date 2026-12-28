@@ -605,3 +605,135 @@ export async function deleteInstagramRule(id) {
   }
   return { success: false, error: res.data?.error || 'Could not delete rule.' };
 }
+
+export async function fetchWorkspaceTelegram() {
+  const res = await tryApiJson('/api/workspace/telegram');
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not load Telegram settings.' };
+}
+
+export async function connectTelegramBot(botToken) {
+  const res = await tryApiJson('/api/workspace/telegram/bot/connect', {
+    method: 'POST',
+    body: JSON.stringify({ botToken })
+  });
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not connect Telegram bot.' };
+}
+
+export async function disconnectTelegramBot() {
+  const res = await tryApiJson('/api/workspace/telegram/bot/disconnect', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not disconnect Telegram bot.' };
+}
+
+export async function saveTelegramSettings(payload) {
+  const res = await tryApiJson('/api/workspace/telegram/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not save Telegram settings.' };
+}
+
+export async function saveTelegramRule(rule) {
+  const isEdit = Boolean(rule.id);
+  const path = isEdit
+    ? `/api/workspace/telegram/rules/${encodeURIComponent(rule.id)}`
+    : '/api/workspace/telegram/rules';
+  const res = await tryApiJson(path, {
+    method: isEdit ? 'PUT' : 'POST',
+    body: JSON.stringify(rule)
+  });
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, rule: res.data.rule, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not save Telegram rule.' };
+}
+
+export async function deleteTelegramRule(id) {
+  const res = await tryApiJson(`/api/workspace/telegram/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  if (res.ok && res.data?.success && res.data?.telegram) {
+    return { success: true, telegram: res.data.telegram };
+  }
+  return { success: false, error: res.data?.error || 'Could not delete rule.' };
+}
+
+export async function sendTelegramBroadcast(payload) {
+  const res = await tryApiJson('/api/workspace/telegram/broadcast', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (res.ok && res.data?.success) {
+    return {
+      success: true,
+      sent: res.data.sent || 0,
+      failed: res.data.failed || 0,
+      telegram: res.data.telegram
+    };
+  }
+  return { success: false, error: res.data?.error || 'Could not send Telegram broadcast.' };
+}
+
+export async function runWorkspaceCopilot(message, history = []) {
+  const res = await tryApiJson('/api/workspace/ai/copilot', {
+    method: 'POST',
+    body: JSON.stringify({ message, history })
+  });
+  if (res.ok && res.data?.success && res.data?.copilot) {
+    return { success: true, copilot: res.data.copilot };
+  }
+  return { success: false, error: res.data?.error || 'Could not reach Whape AI Builder.' };
+}
+
+export async function fetchWorkspaceRecords() {
+  const res = await tryApiJson('/api/workspace/records');
+  if (res.ok && res.data?.success) {
+    return { success: true, collections: res.data.collections || {} };
+  }
+  return { success: false, collections: {}, error: res.data?.error || 'Could not load records.' };
+}
+
+export async function deleteWorkspaceRecord(collection, id) {
+  const res = await tryApiJson(`/api/workspace/records/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  return { success: Boolean(res.ok && res.data?.success) };
+}
+
+export async function fetchWorkspaceAIBilling() {
+  const res = await tryApiJson('/api/workspace/billing/ai');
+  if (res.ok && res.data?.success && res.data?.billing) {
+    return { success: true, billing: res.data.billing };
+  }
+  return { success: false, billing: null };
+}
+
+export async function fetchWorkspaceAIMemory() {
+  const res = await tryApiJson('/api/workspace/ai/memory');
+  if (res.ok && res.data?.success && res.data?.memory) {
+    return { success: true, memory: res.data.memory };
+  }
+  return { success: false, memory: null };
+}
+
+export async function clearWorkspaceAIMemory() {
+  const res = await tryApiJson('/api/workspace/ai/memory', { method: 'DELETE' });
+  if (res.ok && res.data?.success && res.data?.memory) {
+    return { success: true, memory: res.data.memory };
+  }
+  return { success: false, memory: null };
+}

@@ -1791,6 +1791,58 @@ func main() {
 		writeJSON(w, 200, map[string]any{"success": true, "result": res})
 	}))
 
+	// Sandboxed AI Automation Builder Copilot (creates unlimited WA/TG/IG automations from chat; zero server/internal access)
+	mux.HandleFunc("POST /api/workspace/ai/copilot", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		if !allowRate("copilot:"+uid, 40, 10*time.Minute) {
+			writeJSON(w, 429, map[string]any{"success": false, "error": "Too many AI Builder requests. Please wait a minute."})
+			return
+		}
+		var body struct {
+			Message string                  `json:"message"`
+			History []workspace.CopilotTurn `json:"history"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Message) == "" {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Type what automation you want to create."})
+			return
+		}
+		res, err := wsMgr.RunAICopilot(uid, body.Message, body.History, serverAIKeys)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "copilot": res})
+	}))
+
+	// Universal ₹0.10 AI Billing Ledger across WhatsApp, Telegram, Instagram & App AI Builder
+	mux.HandleFunc("GET /api/workspace/billing/ai", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		ledger, err := wsMgr.GetAIBilling(fmt.Sprint(c["id"]), serverAIKeys)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load AI billing."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "billing": ledger})
+	}))
+
+	// 1 MB Persistent AI Builder Memory (remembers what the user built across chat sessions)
+	mux.HandleFunc("GET /api/workspace/ai/memory", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		mem, err := wsMgr.GetAIMemory(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load AI memory."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "memory": mem})
+	}))
+
+	mux.HandleFunc("DELETE /api/workspace/ai/memory", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		mem, err := wsMgr.ClearAIMemory(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not clear AI memory."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "memory": mem})
+	}))
+
 	// Connectors (Google Console OAuth Sheets + Organized 1-Click Creator + WhatsApp Owner Alerts)
 	mux.HandleFunc("GET /api/workspace/connectors", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
 		conn, err := wsMgr.GetConnectors(fmt.Sprint(c["id"]))
@@ -1966,8 +2018,8 @@ try {
 		writeJSON(w, 200, map[string]any{
 			"success":                 true,
 			"instagram":               ig.Safe(),
-			"metaConfigured":          cfg.MetaAppID != "" && cfg.MetaAppSecret != "",
-			"metaAppId":               cfg.MetaAppID,
+			"metaConfigured":          cfg.InstagramAppID != "" && cfg.InstagramAppSecret != "",
+			"metaAppId":               cfg.InstagramAppID,
 			"metaConfigId":            cfg.MetaConfigID,
 			"metaRedirectUri":         cfg.MetaRedirectURI,
 			"webhookCallbackUrl":      "https://wapi.5araang.in/api/webhooks/instagram",
@@ -1977,12 +2029,12 @@ try {
 	}))
 
 	mux.HandleFunc("GET /api/workspace/instagram/auth-url", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
-		if cfg.MetaAppID == "" || cfg.MetaAppSecret == "" {
+		if cfg.InstagramAppID == "" || cfg.InstagramAppSecret == "" {
 			writeJSON(w, 400, map[string]any{
 				"success":     false,
 				"configured":  false,
 				"redirectUri": cfg.MetaRedirectURI,
-				"error":       "Add META_APP_ID and META_APP_SECRET to your VPS .env to enable 1-click Meta Unified Login (or connect right away using your Meta Tester Access Token below).",
+				"error":       "Add INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET to your VPS .env to enable 1-click Instagram Login.",
 			})
 			return
 		}
@@ -2178,7 +2230,10 @@ try {
 			http.Error(w, "bad body", 400)
 			return
 		}
-		if !workspace.VerifyMetaSignature(raw, r.Header.Get("X-Hub-Signature-256"), cfg.MetaAppSecret) {
+		sigHeader := r.Header.Get("X-Hub-Signature-256")
+		validSig := workspace.VerifyMetaSignature(raw, sigHeader, cfg.MetaAppSecret) ||
+			(cfg.InstagramAppSecret != "" && workspace.VerifyMetaSignature(raw, sigHeader, cfg.InstagramAppSecret))
+		if !validSig {
 			http.Error(w, "bad signature", 401)
 			return
 		}
@@ -2229,6 +2284,160 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 
 	mux.HandleFunc("POST /api/instagram/deauthorize", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"success": true})
+	})
+
+	// ---------------- TELEGRAM BOT AUTOMATION (Official Bot API + Webhooks) ----------------
+	mux.HandleFunc("GET /api/workspace/telegram", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		tg, err := wsMgr.GetTelegram(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load Telegram settings."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "telegram": tg.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/telegram/bot/connect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			BotToken string `json:"botToken"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON body."})
+			return
+		}
+		saved, err := wsMgr.ConnectTelegramBot(uid, body.BotToken, "https://wapi.5araang.in", cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "telegram": saved.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/telegram/bot/disconnect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		saved, err := wsMgr.DisconnectTelegramBot(fmt.Sprint(c["id"]), cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "telegram": saved.Safe()})
+	}))
+
+	mux.HandleFunc("PUT /api/workspace/telegram/settings", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body struct {
+			WelcomeEnabled     bool                       `json:"welcomeEnabled"`
+			WelcomeText        string                     `json:"welcomeText"`
+			WelcomeButtons     []workspace.TelegramButton `json:"welcomeButtons"`
+			AIAutoReplyEnabled bool                       `json:"aiAutoReplyEnabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON body."})
+			return
+		}
+		saved, err := wsMgr.SaveTelegramSettings(fmt.Sprint(c["id"]), body.WelcomeEnabled, body.WelcomeText, body.WelcomeButtons, body.AIAutoReplyEnabled)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "telegram": saved.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/telegram/rules", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body workspace.TelegramRule
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid rule payload."})
+			return
+		}
+		savedCfg, savedRule, err := wsMgr.SaveTelegramRule(fmt.Sprint(c["id"]), body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "rule": savedRule, "telegram": savedCfg.Safe()})
+	}))
+
+	mux.HandleFunc("PUT /api/workspace/telegram/rules/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body workspace.TelegramRule
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid rule payload."})
+			return
+		}
+		body.ID = r.PathValue("id")
+		savedCfg, savedRule, err := wsMgr.SaveTelegramRule(fmt.Sprint(c["id"]), body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "rule": savedRule, "telegram": savedCfg.Safe()})
+	}))
+
+	mux.HandleFunc("DELETE /api/workspace/telegram/rules/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		savedCfg, err := wsMgr.DeleteTelegramRule(fmt.Sprint(c["id"]), r.PathValue("id"))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "telegram": savedCfg.Safe()})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/telegram/broadcast", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			TargetMode    string                    `json:"targetMode"` // "subscribers" | "channel"
+			ChannelChatID string                    `json:"channelChatId"`
+			Text          string                    `json:"text"`
+			Button        *workspace.TelegramButton `json:"button"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON body."})
+			return
+		}
+		sent, failed, savedCfg, err := wsMgr.SendTelegramBroadcast(uid, body.TargetMode, body.ChannelChatID, body.Text, body.Button, cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success":  true,
+			"sent":     sent,
+			"failed":   failed,
+			"telegram": savedCfg.Safe(),
+		})
+	}))
+
+	// Per-User Structured Records (Bookings, Orders, Custom Flow Submissions)
+	mux.HandleFunc("GET /api/workspace/records", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		collections, err := wsMgr.ListAllRecords(fmt.Sprint(c["id"]))
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not load records."})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "collections": collections})
+	}))
+
+	mux.HandleFunc("DELETE /api/workspace/records/{collection}/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		if err := wsMgr.DeleteRecord(fmt.Sprint(c["id"]), r.PathValue("collection"), r.PathValue("id")); err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true})
+	}))
+
+	// Public Official Telegram Bot Webhook (verified per-bot with X-Telegram-Bot-Api-Secret-Token)
+	mux.HandleFunc("POST /api/webhooks/telegram/{botId}", func(w http.ResponseWriter, r *http.Request) {
+		botID := strings.TrimSpace(r.PathValue("botId"))
+		uid, ok := wsMgr.VerifyTelegramWebhookSecret(botID, r.Header.Get("X-Telegram-Bot-Api-Secret-Token"))
+		if !ok {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			http.Error(w, "bad body", 400)
+			return
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+		go wsMgr.ProcessTelegramWebhook(uid, raw, cfg.JwtSecret, serverAIKeys, cfg.GoogleClientID, cfg.GoogleClientSecret)
 	})
 
 	// ---------------- ADMIN ROUTES (/api/admin) ----------------
@@ -2547,9 +2756,9 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       20 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	log.Printf("Whape Go Gateway running on %s", addr)
 	if err := srv.ListenAndServe(); err != nil {

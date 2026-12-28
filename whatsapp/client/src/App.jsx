@@ -29,8 +29,14 @@ import AiSettingsView from './components/workspace/AiSettingsView';
 import ConnectorsView from './components/workspace/ConnectorsView';
 import OwnWhatsAppGate from './components/workspace/OwnWhatsAppGate';
 import InstagramView from './components/workspace/InstagramView';
+import TelegramView from './components/workspace/TelegramView';
+import TelegramComingSoonView from './components/workspace/TelegramComingSoonView';
+import AiCopilotWidget from './components/workspace/AiCopilotWidget';
+import ReviewLanding from './components/ReviewLanding';
+import { META_APP_REVIEW_MODE } from './lib/reviewMode';
 import {
   fetchWorkspaceOverview,
+  fetchWorkspaceAIBilling,
   loadLocalWorkspace,
   getDefaultWorkspace
 } from './lib/workspaceApi';
@@ -117,12 +123,22 @@ export default function App() {
   const [wsSubTab, setWsSubTab] = useState(() => {
     try {
       const qTab = new URLSearchParams(window.location.search).get('tab');
-      const allowed = ['home', 'automations', 'ai', 'connectors', 'instagram', 'crm', 'broadcast', 'team', 'community', 'device', 'api', 'upcoming'];
+      const allowed = META_APP_REVIEW_MODE
+        ? ['instagram', 'telegram']
+        : ['home', 'automations', 'ai', 'connectors', 'instagram', 'telegram', 'crm', 'broadcast', 'team', 'community', 'device', 'api', 'upcoming'];
       if (qTab && allowed.includes(qTab)) return qTab;
     } catch { }
-    return 'home';
+    return META_APP_REVIEW_MODE ? 'instagram' : 'home';
   });
+
+  useEffect(() => {
+    if (META_APP_REVIEW_MODE) {
+      document.title = 'Whape — Instagram & Telegram Automation';
+    }
+  }, []);
   const [apiConvertDraft, setApiConvertDraft] = useState(null);
+  const [copilotTick, setCopilotTick] = useState(0);
+  const [aiBilling, setAiBilling] = useState(null);
   const [workspaceData, setWorkspaceData] = useState(() => {
     try {
       const cached = localStorage.getItem('wh_user') || sessionStorage.getItem('wh_user');
@@ -167,6 +183,13 @@ export default function App() {
     } catch { }
     return null;
   });
+
+  useEffect(() => {
+    if (!user?.id && !user?.email) return;
+    fetchWorkspaceAIBilling().then((res) => {
+      if (res.success && res.billing) setAiBilling(res.billing);
+    });
+  }, [user, copilotTick, wsSubTab]);
 
   // Navigate tab and sync URL with /workspace/:userId
   const navigateTab = (tab, explicitUser) => {
@@ -767,7 +790,14 @@ export default function App() {
         )}
         {/* TAB 1: HOME LANDING */}
         {activeTab === 'home' && (
-          <>
+          META_APP_REVIEW_MODE ? (
+            <ReviewLanding
+              user={user}
+              onOpenWorkspace={() => navigateTab('workspace')}
+              onOpenAuth={(tab) => navigateTab(tab)}
+            />
+          ) : (
+            <>
             <HeroSection
               onGetStarted={() => navigateTab('signup')}
               onOpenDocs={() => navigateTab('docs')}
@@ -1002,6 +1032,7 @@ export default function App() {
               </div>
             </section>
           </>
+          )
         )}
 
         {/* TAB 2: WORKSPACE / DASHBOARD (No marketing navbar) */}
@@ -1081,51 +1112,76 @@ export default function App() {
                       </div>
                     )}
 
-                    {[
-                      { id: 'home', label: 'Home', icon: Home, badge: null },
-                      {
-                        id: 'automations',
-                        label: 'Automations',
-                        icon: Zap,
-                        badge: `${(workspaceData?.automations || []).filter((a) => a.enabled).length}`,
-                        badgeGreen: true
-                      },
-                      {
-                        id: 'ai',
-                        label: 'AI Assistant',
-                        icon: Bot,
-                        badge: null
-                      },
-                      {
-                        id: 'connectors',
-                        label: 'Connectors',
-                        icon: Plug,
-                        badge: null
-                      },
-                      {
-                        id: 'crm',
-                        label: 'CRM Chats',
-                        icon: MessageSquare,
-                        badge: `${(workspaceData?.crm?.contacts || []).length}`
-                      },
-                      { id: 'broadcast', label: 'Broadcast', icon: Radio, badge: null },
-                      { id: 'team', label: 'Team', icon: Users, badge: `${(workspaceData?.team || []).length}` },
-                      { id: 'community', label: 'Community', icon: Globe, badge: `${(workspaceData?.communities || []).length}` },
-                      {
-                        id: 'device',
-                        label: 'WhatsApp',
-                        icon: Smartphone,
-                        badge: hasOwnDevice ? 'Live' : 'Link',
-                        badgeGreen: hasOwnDevice
-                      },
-                      {
-                        id: 'instagram',
-                        label: 'Instagram',
-                        icon: Instagram,
-                        badge: 'Beta',
-                        badgeGreen: true
-                      }
-                    ].map((item) => {
+                    {(META_APP_REVIEW_MODE
+                      ? [
+                        {
+                          id: 'instagram',
+                          label: 'Instagram',
+                          icon: Instagram,
+                          badge: 'Live',
+                          badgeGreen: true
+                        },
+                        {
+                          id: 'telegram',
+                          label: 'Telegram',
+                          icon: Send,
+                          badge: 'Soon',
+                          badgeGreen: false
+                        }
+                      ]
+                      : [
+                        { id: 'home', label: 'Home', icon: Home, badge: null },
+                        {
+                          id: 'automations',
+                          label: 'Automations',
+                          icon: Zap,
+                          badge: `${(workspaceData?.automations || []).filter((a) => a.enabled).length}`,
+                          badgeGreen: true
+                        },
+                        {
+                          id: 'ai',
+                          label: 'AI Assistant',
+                          icon: Bot,
+                          badge: null
+                        },
+                        {
+                          id: 'connectors',
+                          label: 'Connectors',
+                          icon: Plug,
+                          badge: null
+                        },
+                        {
+                          id: 'crm',
+                          label: 'CRM Chats',
+                          icon: MessageSquare,
+                          badge: `${(workspaceData?.crm?.contacts || []).length}`
+                        },
+                        { id: 'broadcast', label: 'Broadcast', icon: Radio, badge: null },
+                        { id: 'team', label: 'Team', icon: Users, badge: `${(workspaceData?.team || []).length}` },
+                        { id: 'community', label: 'Community', icon: Globe, badge: `${(workspaceData?.communities || []).length}` },
+                        {
+                          id: 'device',
+                          label: 'WhatsApp',
+                          icon: Smartphone,
+                          badge: hasOwnDevice ? 'Live' : 'Link',
+                          badgeGreen: hasOwnDevice
+                        },
+                        {
+                          id: 'instagram',
+                          label: 'Instagram',
+                          icon: Instagram,
+                          badge: 'Beta',
+                          badgeGreen: true
+                        },
+                        {
+                          id: 'telegram',
+                          label: 'Telegram',
+                          icon: Send,
+                          badge: 'Bot',
+                          badgeGreen: true
+                        }
+                      ]
+                    ).map((item) => {
                       const Icon = item.icon;
                       const active = wsSubTab === item.id;
                       return (
@@ -1156,53 +1212,57 @@ export default function App() {
                       );
                     })}
 
-                    <div className={`pt-3 ${sidebarCollapsed ? 'lg:border-t lg:border-[#F0EFEA] lg:mt-2' : 'px-2.5 pb-1'}`}>
-                      {!sidebarCollapsed && (
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#A8A59C]">
-                          API &amp; Roadmap
-                        </span>
-                      )}
-                    </div>
+                    {!META_APP_REVIEW_MODE && (
+                      <>
+                        <div className={`pt-3 ${sidebarCollapsed ? 'lg:border-t lg:border-[#F0EFEA] lg:mt-2' : 'px-2.5 pb-1'}`}>
+                          {!sidebarCollapsed && (
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-[#A8A59C]">
+                              API &amp; Roadmap
+                            </span>
+                          )}
+                        </div>
 
-                    <button
-                      title="API Key & Convert API"
-                      onClick={() => { setWsSubTab('api'); setMobileSidebarOpen(false); }}
-                      className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3 justify-between' : 'justify-between px-3'} py-2.5 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${wsSubTab === 'api'
-                        ? 'bg-[#171614] text-white font-semibold'
-                        : 'text-[#66635B] hover:text-[#171614] hover:bg-[#FAF9F6]'
-                        }`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <Key className="w-4 h-4 shrink-0" />
-                        <span className={sidebarCollapsed ? 'lg:hidden' : ''}>API Key</span>
-                      </div>
-                      <span className={`${sidebarCollapsed ? 'lg:hidden' : ''} text-[10px] font-mono px-1.5 py-0.5 rounded-md ${wsSubTab === 'api' ? 'bg-white/15 text-white' : 'bg-[#F3F2EE] text-[#7D7A72]'}`}>
-                        {keys.length}
-                      </span>
-                    </button>
+                        <button
+                          title="API Key & Convert API"
+                          onClick={() => { setWsSubTab('api'); setMobileSidebarOpen(false); }}
+                          className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3 justify-between' : 'justify-between px-3'} py-2.5 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${wsSubTab === 'api'
+                            ? 'bg-[#171614] text-white font-semibold'
+                            : 'text-[#66635B] hover:text-[#171614] hover:bg-[#FAF9F6]'
+                            }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Key className="w-4 h-4 shrink-0" />
+                            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>API Key</span>
+                          </div>
+                          <span className={`${sidebarCollapsed ? 'lg:hidden' : ''} text-[10px] font-mono px-1.5 py-0.5 rounded-md ${wsSubTab === 'api' ? 'bg-white/15 text-white' : 'bg-[#F3F2EE] text-[#7D7A72]'}`}>
+                            {keys.length}
+                          </span>
+                        </button>
 
-                    <button
-                      title="Upcoming Features"
-                      onClick={() => { setWsSubTab('upcoming'); setMobileSidebarOpen(false); }}
-                      className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3 justify-between' : 'justify-between px-3'} py-2.5 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${wsSubTab === 'upcoming'
-                        ? 'bg-[#171614] text-white font-semibold'
-                        : 'text-[#66635B] hover:text-[#171614] hover:bg-[#FAF9F6]'
-                        }`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <Sparkles className="w-4 h-4 shrink-0" />
-                        <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Upcoming</span>
-                      </div>
-                      <span className={`${sidebarCollapsed ? 'lg:hidden' : ''} text-[10px] font-mono px-1.5 py-0.5 rounded-md ${wsSubTab === 'upcoming' ? 'bg-white/15 text-white' : 'bg-[#EDF9F2] text-[#128C4A]'}`}>
-                        12
-                      </span>
-                    </button>
+                        <button
+                          title="Upcoming Features"
+                          onClick={() => { setWsSubTab('upcoming'); setMobileSidebarOpen(false); }}
+                          className={`w-full flex items-center ${sidebarCollapsed ? 'lg:justify-center lg:px-0 px-3 justify-between' : 'justify-between px-3'} py-2.5 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${wsSubTab === 'upcoming'
+                            ? 'bg-[#171614] text-white font-semibold'
+                            : 'text-[#66635B] hover:text-[#171614] hover:bg-[#FAF9F6]'
+                            }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Sparkles className="w-4 h-4 shrink-0" />
+                            <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Upcoming</span>
+                          </div>
+                          <span className={`${sidebarCollapsed ? 'lg:hidden' : ''} text-[10px] font-mono px-1.5 py-0.5 rounded-md ${wsSubTab === 'upcoming' ? 'bg-white/15 text-white' : 'bg-[#EDF9F2] text-[#128C4A]'}`}>
+                            12
+                          </span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
                 {/* Bottom Section: Compact Quota + Account */}
                 <div className="p-2.5 border-t border-[#EAE8E1] space-y-2.5 bg-[#FCFBF9]">
-                  {!sidebarCollapsed && (
+                  {!sidebarCollapsed && !META_APP_REVIEW_MODE && (
                     <div className="p-2.5 rounded-xl bg-white border border-[#EAE8E1] space-y-1.5">
                       <div className="flex items-center justify-between text-[10.5px]">
                         <span className="font-mono text-[#7D7A72] uppercase">API Key Quota</span>
@@ -1224,6 +1284,14 @@ export default function App() {
                           {isStarter ? planLabel : 'Upgrade'}
                         </button>
                       </div>
+                      {aiBilling && (
+                        <div className="pt-1.5 mt-1 border-t border-[#F0EFEA] flex items-center justify-between text-[10.5px]">
+                          <span className="font-mono text-[#7D7A72] uppercase">AI Bill (₹0.10/msg)</span>
+                          <span className="font-semibold text-[#171614] font-mono">
+                            ₹{Number(aiBilling.totalBillINR || 0).toFixed(2)} ({aiBilling.totalReplies || 0})
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1283,7 +1351,15 @@ export default function App() {
 
                 {/* WORKSPACE CONTENT BODY — Full width next to sidebar */}
                 <div className="p-3 sm:p-4 w-full flex-1">
-                  {wsSubTab === 'home' && (
+                  {META_APP_REVIEW_MODE ? (
+                    wsSubTab === 'telegram' ? (
+                      <TelegramComingSoonView />
+                    ) : (
+                      <InstagramView showToast={showToast} />
+                    )
+                  ) : (
+                    <>
+                      {wsSubTab === 'home' && (
                     <WorkspaceHome
                       user={user}
                       workspace={workspaceData}
@@ -1398,7 +1474,11 @@ export default function App() {
                   )}
 
                   {wsSubTab === 'instagram' && (
-                    <InstagramView showToast={showToast} />
+                    <InstagramView key={`ig-${copilotTick}`} showToast={showToast} />
+                  )}
+
+                  {wsSubTab === 'telegram' && (
+                    <TelegramView key={`tg-${copilotTick}`} showToast={showToast} />
                   )}
 
                   {wsSubTab === 'api' && (
@@ -1419,26 +1499,42 @@ export default function App() {
                     />
                   )}
 
-                  {wsSubTab === 'upcoming' && (
-                    <div className="-mx-4 sm:-mx-6">
-                      <UpcomingFeaturesSection />
-                    </div>
+                      {wsSubTab === 'upcoming' && (
+                        <div className="-mx-4 sm:-mx-6">
+                          <UpcomingFeaturesSection />
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
+
+              {/* Floating Circle AI Automation Builder Chatbot */}
+              <AiCopilotWidget
+                onNavigate={(tab) => setWsSubTab(tab)}
+                onWorkspaceMutated={() => {
+                  setCopilotTick((t) => t + 1);
+                  if (user?.id || user?.email) {
+                    fetchWorkspaceOverview(user.id || user.email).then((ov) => {
+                      if (ov) setWorkspaceData(ov);
+                    });
+                  }
+                }}
+                showToast={showToast}
+              />
             </div>
           )
         )}
 
-        {/* TAB 3: API DOCS */}
-        {activeTab === 'docs' && (
+        {/* TAB 3: API DOCS (hidden during Meta App Review) */}
+        {activeTab === 'docs' && !META_APP_REVIEW_MODE && (
           <div className="max-w-6xl mx-auto px-6 sm:px-12 py-10">
             <ApiDocs />
           </div>
         )}
 
-        {/* TAB 3B: ANTI-BAN TEMPLATES */}
-        {activeTab === 'templates' && (
+        {/* TAB 3B: ANTI-BAN TEMPLATES (hidden during Meta App Review) */}
+        {activeTab === 'templates' && !META_APP_REVIEW_MODE && (
           <AntiBanTemplates />
         )}
 
@@ -1447,8 +1543,8 @@ export default function App() {
           <ContactPage />
         )}
 
-        {/* TAB 4: DEVELOPER BLOG */}
-        {activeTab === 'blog' && (
+        {/* TAB 4: DEVELOPER BLOG (hidden during Meta App Review) */}
+        {activeTab === 'blog' && !META_APP_REVIEW_MODE && (
           <BlogSection
             onNavigateTab={navigateTab}
           />
@@ -1501,7 +1597,9 @@ export default function App() {
           <div className="max-w-[1400px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-6">
             <div className="flex items-center gap-2.5">
               <span className="text-lg font-bold tracking-tight text-[#1A1916]">Whape</span>
-              <span className="text-xs text-[#8E8B82]">· WhatsApp API Gateway</span>
+              <span className="text-xs text-[#8E8B82]">
+                {META_APP_REVIEW_MODE ? '· Instagram & Telegram Automation' : '· WhatsApp API Gateway'}
+              </span>
             </div>
 
             <div className="flex items-center gap-6 text-sm font-medium text-[#6B6860]">
@@ -1511,21 +1609,34 @@ export default function App() {
               >
                 Home
               </button>
-              <button
-                onClick={() => {
-                  navigateTab('home');
-                  setTimeout(() => document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' }), 50);
-                }}
-                className="hover:text-[#1A1916] transition-colors cursor-pointer"
-              >
-                Pricing
-              </button>
-              <button
-                onClick={() => navigateTab('docs')}
-                className="hover:text-[#1A1916] transition-colors cursor-pointer"
-              >
-                Docs
-              </button>
+              {META_APP_REVIEW_MODE ? (
+                <a
+                  href="https://wapi.5araang.in/api/instagram/data-deletion"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#1A1916] transition-colors"
+                >
+                  Data Deletion
+                </a>
+              ) : (
+                <>
+                  <button
+                    onClick={() => {
+                      navigateTab('home');
+                      setTimeout(() => document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' }), 50);
+                    }}
+                    className="hover:text-[#1A1916] transition-colors cursor-pointer"
+                  >
+                    Pricing
+                  </button>
+                  <button
+                    onClick={() => navigateTab('docs')}
+                    className="hover:text-[#1A1916] transition-colors cursor-pointer"
+                  >
+                    Docs
+                  </button>
+                </>
+              )}
               <button
                 onClick={() => navigateTab('contact')}
                 className="hover:text-[#1A1916] transition-colors cursor-pointer"

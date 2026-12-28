@@ -1,14 +1,21 @@
 import React, { useState } from 'react';
 import { MessageCircle, Mail, Globe, ArrowUpRight, Send, Clock } from 'lucide-react';
+import { META_APP_REVIEW_MODE } from '../lib/reviewMode';
 
 export default function ContactPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [topic, setTopic] = useState('WhatsApp Disconnected (Error 231)');
+  const [topic, setTopic] = useState(META_APP_REVIEW_MODE ? 'Instagram Connection & Webhooks' : 'WhatsApp Disconnected (Error 231)');
   const [message, setMessage] = useState('');
 
-  const handleWhatsAppSubmit = (e) => {
+  const handleSupportSubmit = (e) => {
     e.preventDefault();
+    if (META_APP_REVIEW_MODE) {
+      const subject = encodeURIComponent(`[Whape Support] ${topic}`);
+      const body = encodeURIComponent(`Name: ${name || 'User'}\nEmail: ${email || 'N/A'}\nTopic: ${topic}\n\n${message}`);
+      window.location.href = `mailto:support@5araang.in?subject=${subject}&body=${body}`;
+      return;
+    }
     const text = `Hi Whape Support,%0AName: ${encodeURIComponent(name || 'Developer')}%0AEmail: ${encodeURIComponent(email || 'N/A')}%0ATopic: ${encodeURIComponent(topic)}%0AMessage: ${encodeURIComponent(message || 'Need help with Whape API')}`;
     window.open(`https://wa.me/917034624263?text=${text}`, '_blank', 'noopener,noreferrer');
   };
@@ -24,30 +31,34 @@ export default function ContactPage() {
           Need help? Reach us directly.
         </h1>
         <p className="text-sm text-[#6B6860] leading-relaxed">
-          Fast developer support for API integration, WhatsApp reconnection, custom quotas, or billing questions.
+          {META_APP_REVIEW_MODE
+            ? 'Fast support for Instagram automation setup, webhook configuration, data deletion requests, or account help.'
+            : 'Fast developer support for API integration, WhatsApp reconnection, custom quotas, or billing questions.'}
         </p>
       </div>
 
       {/* Contact Channels Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <a
-          href="https://wa.me/917034624263"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="p-6 rounded-2xl border border-[#E5E5E5] hover:border-[#25D366] bg-white transition-all space-y-3 group"
-        >
-          <div className="flex items-center justify-between">
-            <div className="w-10 h-10 rounded-xl bg-[#ECFBF3] text-[#0F9B4B] flex items-center justify-center">
-              <MessageCircle className="w-5 h-5" />
+      <div className={`grid grid-cols-1 ${META_APP_REVIEW_MODE ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-5`}>
+        {!META_APP_REVIEW_MODE && (
+          <a
+            href="https://wa.me/917034624263"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="p-6 rounded-2xl border border-[#E5E5E5] hover:border-[#25D366] bg-white transition-all space-y-3 group"
+          >
+            <div className="flex items-center justify-between">
+              <div className="w-10 h-10 rounded-xl bg-[#ECFBF3] text-[#0F9B4B] flex items-center justify-center">
+                <MessageCircle className="w-5 h-5" />
+              </div>
+              <ArrowUpRight className="w-4 h-4 text-[#8E8B82] group-hover:text-[#0F9B4B] transition-colors" />
             </div>
-            <ArrowUpRight className="w-4 h-4 text-[#8E8B82] group-hover:text-[#0F9B4B] transition-colors" />
-          </div>
-          <div>
-            <div className="text-xs font-mono text-[#8E8B82] uppercase">WhatsApp Support</div>
-            <div className="text-base font-semibold text-[#1A1916] mt-0.5">+91 70346 24263</div>
-            <p className="text-xs text-[#6B6860] mt-1">Fastest response for urgent API or session help.</p>
-          </div>
-        </a>
+            <div>
+              <div className="text-xs font-mono text-[#8E8B82] uppercase">WhatsApp Support</div>
+              <div className="text-base font-semibold text-[#1A1916] mt-0.5">+91 70346 24263</div>
+              <p className="text-xs text-[#6B6860] mt-1">Fastest response for urgent API or session help.</p>
+            </div>
+          </a>
+        )}
 
         <a
           href="mailto:support@5araang.in"
@@ -91,7 +102,11 @@ export default function ContactPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-semibold text-[#1A1916]">Send a direct support message</h2>
-            <p className="text-xs text-[#6B6860]">Opens WhatsApp pre-filled with your details for instant support.</p>
+            <p className="text-xs text-[#6B6860]">
+              {META_APP_REVIEW_MODE
+                ? 'Sends your support request directly to support@5araang.in.'
+                : 'Opens WhatsApp pre-filled with your details for instant support.'}
+            </p>
           </div>
           <span className="inline-flex items-center gap-1.5 text-xs text-[#6B6860]">
             <Clock className="w-3.5 h-3.5 text-[#0F9B4B]" />
@@ -99,7 +114,7 @@ export default function ContactPage() {
           </span>
         </div>
 
-        <form onSubmit={handleWhatsAppSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <form onSubmit={handleSupportSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <input
             type="text"
             placeholder="Your name"
@@ -121,10 +136,21 @@ export default function ContactPage() {
             onChange={(e) => setTopic(e.target.value)}
             className="sm:col-span-2 px-4 py-2.5 rounded-xl bg-white border border-[#E5E5E5] focus:border-[#1A1916] text-sm text-[#1A1916] outline-none"
           >
-            <option>WhatsApp Disconnected (Error 231)</option>
-            <option>API Key / Integration Help</option>
-            <option>Billing / Plan Upgrade</option>
-            <option>Custom Quota / Dedicated Setup</option>
+            {META_APP_REVIEW_MODE ? (
+              <>
+                <option>Instagram Connection &amp; Webhooks</option>
+                <option>Comment-to-DM Rule Setup</option>
+                <option>Data Deletion Request</option>
+                <option>General Support</option>
+              </>
+            ) : (
+              <>
+                <option>WhatsApp Disconnected (Error 231)</option>
+                <option>API Key / Integration Help</option>
+                <option>Billing / Plan Upgrade</option>
+                <option>Custom Quota / Dedicated Setup</option>
+              </>
+            )}
           </select>
           <textarea
             rows={4}
@@ -140,7 +166,7 @@ export default function ContactPage() {
               className="px-6 py-3 rounded-xl bg-[#1A1916] hover:bg-[#2C2B27] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
               <Send className="w-4 h-4 text-[#25D366]" />
-              <span>Chat on WhatsApp Support</span>
+              <span>{META_APP_REVIEW_MODE ? 'Send Email Support' : 'Chat on WhatsApp Support'}</span>
             </button>
           </div>
         </form>

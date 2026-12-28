@@ -146,7 +146,7 @@ func providerEndpointAndDefaultModel(provider string) (string, string) {
 	case "deepseek":
 		return "https://api.deepseek.com/chat/completions", "deepseek-chat"
 	case "openrouter":
-		return "https://openrouter.ai/api/v1/chat/completions", "meta-llama/llama-3.1-8b-instruct:free"
+		return "https://openrouter.ai/api/v1/chat/completions", "openrouter/free"
 	default: // groq
 		return "https://api.groq.com/openai/v1/chat/completions", "llama-3.1-8b-instant"
 	}
@@ -468,16 +468,32 @@ type chatMsgPayload struct {
 }
 
 func callOpenAICompatible(provider, model, apiKey string, messages []chatMsgPayload) (string, int, error) {
+	return callOpenAICompatibleOpts(provider, model, apiKey, messages, 320, 0.4, 20*time.Second)
+}
+
+func callOpenAICompatibleOpts(provider, model, apiKey string, messages []chatMsgPayload, maxTokens int, temp float64, timeout time.Duration) (string, int, error) {
 	endpoint, defModel := providerEndpointAndDefaultModel(provider)
 	if model == "" || model == "auto-fast" {
 		model = defModel
 	}
-	bodyBytes, err := json.Marshal(map[string]any{
+	if maxTokens <= 0 {
+		maxTokens = 320
+	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	reqPayload := map[string]any{
 		"model":       model,
 		"messages":    messages,
-		"max_tokens":  180,
-		"temperature": 0.4,
-	})
+		"max_tokens":  maxTokens,
+		"temperature": temp,
+	}
+	if provider == "openrouter" {
+		// Disable hidden reasoning tokens on OpenRouter free reasoning models (e.g. Nemotron)
+		// so responses are fast (~1-2s) and never burn max_tokens returning empty content.
+		reqPayload["reasoning"] = map[string]any{"enabled": false}
+	}
+	bodyBytes, err := json.Marshal(reqPayload)
 	if err != nil {
 		return "", 0, err
 	}
@@ -492,7 +508,7 @@ func callOpenAICompatible(provider, model, apiKey string, messages []chatMsgPayl
 		req.Header.Set("X-Title", "Whape AI Assistant")
 	}
 
-	resp, err := (&http.Client{Timeout: 14 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return "", 0, err
 	}
@@ -601,7 +617,7 @@ func (m *Manager) GenerateAIReply(
 			sys.WriteString("\n")
 		}
 	}
-	sys.WriteString("Reply briefly (1-3 short WhatsApp lines), friendly, accurate, and plain text.")
+	sys.WriteString("Reply briefly (1-3 short lines), friendly, accurate, and plain text.")
 
 	messages := []chatMsgPayload{{Role: "system", Content: sys.String()}}
 	if len(recentHistory) > 0 {
@@ -663,8 +679,6 @@ func (m *Manager) GenerateAIReply(
 	default:
 		selectedTier = "whape_lite"
 	}
-	tierPrice := ModelPriceINR(selectedTier, serverKeys.EffectivePrice())
-
 	type poolAttempt struct {
 		backend string
 		model   string
@@ -674,24 +688,25 @@ func (m *Manager) GenerateAIReply(
 	case "whape_max":
 		attempts = []poolAttempt{
 			{backend: "groq", model: "llama-3.3-70b-versatile"},
-			{backend: "openrouter", model: "google/gemini-2.5-flash"},
+			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			{backend: "openrouter", model: "openrouter/free"},
 			{backend: "gemini", model: "gemini-2.5-flash"},
-			{backend: "groq", model: "openai/gpt-oss-120b"},
-			{backend: "openrouter", model: "meta-llama/llama-3.1-8b-instruct:free"},
+			{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
 		}
 	case "whape_pro":
 		attempts = []poolAttempt{
-			{backend: "openrouter", model: "anthropic/claude-3.5-haiku"},
-			{backend: "openrouter", model: "meta-llama/llama-3.1-8b-instruct:free"},
+			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			{backend: "openrouter", model: "openrouter/free"},
 			{backend: "gemini", model: "gemini-2.5-flash"},
 			{backend: "groq", model: "llama-3.3-70b-versatile"},
 		}
 	default:
 		attempts = []poolAttempt{
-			{backend: "openrouter", model: "meta-llama/llama-3.1-8b-instruct:free"},
+			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			{backend: "openrouter", model: "openrouter/free"},
+			{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
 			{backend: "gemini", model: "gemini-2.5-flash-lite"},
 			{backend: "groq", model: "llama-3.1-8b-instant"},
-			{backend: "groq", model: "openai/gpt-oss-20b"},
 		}
 	}
 
@@ -724,13 +739,14 @@ func (m *Manager) GenerateAIReply(
 			if callErr == nil {
 				if countUsage {
 					m.incrementAIUsage(rawUID, true)
+					m.RecordAIBillCharge(rawUID, "whatsapp", clipText(customerMsg, 60), serverKeys.EffectivePrice())
 				}
 				return AIResult{
 					Reply:       reply,
 					Provider:    tierDisplayName(selectedTier),
 					Model:       tierDisplayName(selectedTier),
 					BillingMode: "managed",
-					ChargeINR:   tierPrice,
+					ChargeINR:   serverKeys.EffectivePrice(),
 					DurationMs:  time.Since(started).Milliseconds(),
 					Failover:    idxAttempt > 0,
 				}, nil

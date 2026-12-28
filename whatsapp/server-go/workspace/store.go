@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	MaxAutomations     = 50
-	MaxProducts        = 200
-	MaxContacts        = 2000
-	MaxBroadcasts      = 100
-	MaxTeamMembers     = 50
-	MaxCommunities     = 30
-	MaxKeywordsPerRule = 20
-	MaxUpdatesPerComm  = 50
+	MaxAutomations     = 100000
+	MaxProducts        = 10000
+	MaxContacts        = 20000
+	MaxBroadcasts      = 1000
+	MaxTeamMembers     = 200
+	MaxCommunities     = 200
+	MaxKeywordsPerRule = 40
+	MaxUpdatesPerComm  = 100
 	MaxMessageLength   = 4000
 )
 

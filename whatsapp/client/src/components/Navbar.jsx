@@ -1,5 +1,6 @@
 import React from 'react';
 import { LogOut } from 'lucide-react';
+import { META_APP_REVIEW_MODE } from '../lib/reviewMode';
 
 export default function Navbar({ activeTab, setActiveTab, onOpenAuth, user, onSignOut }) {
   return (
@@ -14,53 +15,84 @@ export default function Navbar({ activeTab, setActiveTab, onOpenAuth, user, onSi
 
       {/* Nav links */}
       <div className="flex items-center space-x-6 sm:space-x-8">
-        <button
-          onClick={() => setActiveTab('templates')}
-          className={`text-[13px] transition-colors cursor-pointer ${activeTab === 'templates' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
-            }`}
-        >
-          Templates
-        </button>
+        {META_APP_REVIEW_MODE ? (
+          <>
+            <button
+              onClick={() => {
+                setActiveTab('home');
+                setTimeout(() => document.getElementById('instagram')?.scrollIntoView({ behavior: 'smooth' }), 50);
+              }}
+              className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors cursor-pointer"
+            >
+              Instagram
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab('home');
+                setTimeout(() => document.getElementById('upcoming')?.scrollIntoView({ behavior: 'smooth' }), 50);
+              }}
+              className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors cursor-pointer"
+            >
+              Telegram (Soon)
+            </button>
+            <button
+              onClick={() => setActiveTab('contact')}
+              className={`text-[13px] transition-colors cursor-pointer ${activeTab === 'contact' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'}`}
+            >
+              Contact
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={() => setActiveTab('templates')}
+              className={`text-[13px] transition-colors cursor-pointer ${activeTab === 'templates' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
+                }`}
+            >
+              Templates
+            </button>
 
-        <button
-          onClick={() => {
-            setActiveTab('home');
-            setTimeout(() => {
-              document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
-            }, 50);
-          }}
-          className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors"
-        >
-          Pricing
-        </button>
+            <button
+              onClick={() => {
+                setActiveTab('home');
+                setTimeout(() => {
+                  document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
+                }, 50);
+              }}
+              className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors"
+            >
+              Pricing
+            </button>
 
-        <button
-          onClick={() => {
-            setActiveTab('home');
-            setTimeout(() => {
-              document.getElementById('upcoming')?.scrollIntoView({ behavior: 'smooth' });
-            }, 50);
-          }}
-          className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors"
-        >
-          Upcoming
-        </button>
+            <button
+              onClick={() => {
+                setActiveTab('home');
+                setTimeout(() => {
+                  document.getElementById('upcoming')?.scrollIntoView({ behavior: 'smooth' });
+                }, 50);
+              }}
+              className="text-[13px] text-[#6B6860] hover:text-[#1A1916] font-normal transition-colors"
+            >
+              Upcoming
+            </button>
 
-        <button
-          onClick={() => setActiveTab('docs')}
-          className={`text-[13px] transition-colors ${activeTab === 'docs' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
-            }`}
-        >
-          Docs
-        </button>
+            <button
+              onClick={() => setActiveTab('docs')}
+              className={`text-[13px] transition-colors ${activeTab === 'docs' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
+                }`}
+            >
+              Docs
+            </button>
 
-        <button
-          onClick={() => setActiveTab('blog')}
-          className={`text-[13px] transition-colors ${activeTab === 'blog' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
-            }`}
-        >
-          Blog
-        </button>
+            <button
+              onClick={() => setActiveTab('blog')}
+              className={`text-[13px] transition-colors ${activeTab === 'blog' ? 'text-[#1A1916] font-medium' : 'text-[#6B6860] hover:text-[#1A1916]'
+                }`}
+            >
+              Blog
+            </button>
+          </>
+        )}
 
         {/* Auth CTA: Shows Sign In when logged out, or Workspace when logged in */}
         {user ? (
