@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { api } from './api';
+import API_BASE, { api } from './api';
 import Navbar from './components/Navbar';
 import HeroSection from './components/HeroSection';
 import StatsAndQuota from './components/StatsAndQuota';
@@ -17,6 +17,7 @@ import BlogSection from './components/BlogSection';
 import MessageTemplatesDemo from './components/MessageTemplatesDemo';
 import AntiBanTemplates from './components/AntiBanTemplates';
 import ContactPage from './components/ContactPage';
+import { PrivacyPolicyPage, TermsOfServicePage } from './components/LegalPages';
 import { LoginPage } from './components/ui/sign-in-page';
 import WorkspaceHome from './components/workspace/WorkspaceHome';
 import AutomationsView from './components/workspace/AutomationsView';
@@ -28,12 +29,16 @@ import DeveloperHubView from './components/workspace/DeveloperHubView';
 import AiSettingsView from './components/workspace/AiSettingsView';
 import ConnectorsView from './components/workspace/ConnectorsView';
 import OwnWhatsAppGate from './components/workspace/OwnWhatsAppGate';
-import InstagramView from './components/workspace/InstagramView';
 import TelegramView from './components/workspace/TelegramView';
 import TelegramComingSoonView from './components/workspace/TelegramComingSoonView';
 import AiCopilotWidget from './components/workspace/AiCopilotWidget';
 import ReviewLanding from './components/ReviewLanding';
 import { META_APP_REVIEW_MODE } from './lib/reviewMode';
+import {
+  parseWorkspaceLocation,
+  syncWorkspaceUrl,
+  buildWorkspacePath
+} from './lib/workspaceUrl';
 import {
   fetchWorkspaceOverview,
   fetchWorkspaceAIBilling,
@@ -74,8 +79,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Bot,
-  Plug,
-  Instagram
+  Plug
 } from 'lucide-react';
 
 export default function App() {
@@ -113,6 +117,8 @@ export default function App() {
     if (path === '/docs' || path.startsWith('/docs')) return 'docs';
     if (path === '/templates' || path.startsWith('/templates')) return 'templates';
     if (path === '/contact' || path.startsWith('/contact')) return 'contact';
+    if (path === '/privacy' || path.startsWith('/privacy')) return 'privacy';
+    if (path === '/terms' || path.startsWith('/terms')) return 'terms';
     if (path === '/blog' || path.startsWith('/blog')) return 'blog';
     if (path === '/login' || path.startsWith('/login')) return 'login';
     if (path === '/signup' || path.startsWith('/signup')) return 'signup';
@@ -120,20 +126,19 @@ export default function App() {
   };
 
   const [activeTab, setActiveTabState] = useState(getInitialTab);
-  const [wsSubTab, setWsSubTab] = useState(() => {
+  const initialWsLoc = (() => {
     try {
-      const qTab = new URLSearchParams(window.location.search).get('tab');
-      const allowed = META_APP_REVIEW_MODE
-        ? ['instagram', 'telegram']
-        : ['home', 'automations', 'ai', 'connectors', 'instagram', 'telegram', 'crm', 'broadcast', 'team', 'community', 'device', 'api', 'upcoming'];
-      if (qTab && allowed.includes(qTab)) return qTab;
-    } catch { }
-    return META_APP_REVIEW_MODE ? 'instagram' : 'home';
-  });
+      return parseWorkspaceLocation(window.location.pathname, window.location.search, META_APP_REVIEW_MODE);
+    } catch {
+      return { tab: META_APP_REVIEW_MODE ? 'telegram' : 'home', subId: '' };
+    }
+  })();
+  const [wsSubTab, setWsSubTabState] = useState(initialWsLoc.tab);
+  const [wsSubId, setWsSubIdState] = useState(initialWsLoc.subId || '');
 
   useEffect(() => {
     if (META_APP_REVIEW_MODE) {
-      document.title = 'Whape — Instagram & Telegram Automation';
+      document.title = 'Whape — Telegram Automation';
     }
   }, []);
   const [apiConvertDraft, setApiConvertDraft] = useState(null);
@@ -191,7 +196,19 @@ export default function App() {
     });
   }, [user, copilotTick, wsSubTab]);
 
-  // Navigate tab and sync URL with /workspace/:userId
+  // Navigate workspace sub-tab and always sync URL suffix (/workspace/:userId/:tab/:subId?)
+  const setWsSubTab = (nextSubTab, nextSubId = '', { replace = false } = {}) => {
+    const cleanTab = nextSubTab === 'instagram' ? 'home' : (nextSubTab || 'home');
+    const cleanSubId = typeof nextSubId === 'string' ? nextSubId : '';
+    setWsSubTabState(cleanTab);
+    setWsSubIdState(cleanSubId);
+    const uid = user?.id || user?.email;
+    if (activeTab === 'workspace' || window.location.pathname.toLowerCase().startsWith('/workspace')) {
+      syncWorkspaceUrl(uid, cleanTab, cleanSubId, { replace });
+    }
+  };
+
+  // Navigate tab and sync URL with /workspace/:userId/:subTab
   const navigateTab = (tab, explicitUser) => {
     let currentUser = explicitUser !== undefined ? explicitUser : user;
     if (!currentUser) {
@@ -208,17 +225,15 @@ export default function App() {
     let targetPath = nextTab === 'home' ? '/' : `/${nextTab}`;
     if (nextTab === 'workspace') {
       const uId = currentUser?.id || currentUser?.email;
-      if (uId) {
-        targetPath = `/workspace/${encodeURIComponent(uId)}`;
-      }
+      targetPath = buildWorkspacePath(uId, wsSubTab || 'home', wsSubId || '');
     }
     if (window.location.pathname !== targetPath) {
-      window.history.pushState({ tab: nextTab }, '', targetPath);
+      window.history.pushState({ tab: nextTab, wsSubTab, wsSubId }, '', targetPath);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Browser back/forward navigation support
+  // Browser back/forward navigation support (handles both top-level routes and workspace suffixes)
   useEffect(() => {
     const handlePopState = () => {
       const path = window.location.pathname.toLowerCase();
@@ -233,7 +248,10 @@ export default function App() {
           setActiveTabState('login');
           window.history.replaceState({ tab: 'login' }, '', '/login');
         } else {
+          const loc = parseWorkspaceLocation(window.location.pathname, window.location.search, META_APP_REVIEW_MODE);
           setActiveTabState('workspace');
+          setWsSubTabState(loc.tab);
+          setWsSubIdState(loc.subId || '');
         }
       } else if (path === '/docs' || path.startsWith('/docs')) {
         setActiveTabState('docs');
@@ -241,6 +259,10 @@ export default function App() {
         setActiveTabState('templates');
       } else if (path === '/contact' || path.startsWith('/contact')) {
         setActiveTabState('contact');
+      } else if (path === '/privacy' || path.startsWith('/privacy')) {
+        setActiveTabState('privacy');
+      } else if (path === '/terms' || path.startsWith('/terms')) {
+        setActiveTabState('terms');
       } else if (path === '/blog' || path.startsWith('/blog')) {
         setActiveTabState('blog');
       } else if (path === '/login' || path.startsWith('/login')) {
@@ -255,7 +277,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Route guard: keep authenticated user in workspace & redirect unauthenticated away
+  // Route guard: keep authenticated user in workspace & always normalize URL suffix
   useEffect(() => {
     const path = window.location.pathname.toLowerCase();
     let cachedUser = null;
@@ -276,16 +298,21 @@ export default function App() {
       if (!user && cachedUser) {
         setUser(cachedUser);
       }
+      const myId = effectiveUser.id || effectiveUser.email;
       if (path === '/login' || path === '/signup' || activeTab === 'login' || activeTab === 'signup') {
         setActiveTabState('workspace');
-        const myId = effectiveUser.id || effectiveUser.email;
-        const targetPath = myId ? `/workspace/${encodeURIComponent(myId)}` : '/workspace';
-        if (window.location.pathname !== targetPath) {
-          window.history.replaceState({ tab: 'workspace' }, '', targetPath);
+        syncWorkspaceUrl(myId, wsSubTab || 'home', wsSubId || '', { replace: true });
+      } else if (activeTab === 'workspace') {
+        // Ensure bare /workspace or /workspace/:uid or ?tab= gets normalized to clean /workspace/:uid/:tab/:subId?
+        // Preserve ?google=... briefly so ConnectorsView can display the OAuth callback notice
+        const expected = buildWorkspacePath(myId, wsSubTab || 'home', wsSubId || '');
+        const hasGoogleParam = window.location.search.includes('google=');
+        if (!hasGoogleParam && (window.location.pathname !== expected || window.location.search.includes('tab='))) {
+          syncWorkspaceUrl(myId, wsSubTab || 'home', wsSubId || '', { replace: true });
         }
       }
     }
-  }, [user, activeTab]);
+  }, [user, activeTab, wsSubTab, wsSubId]);
 
   // Live Visitor Telemetry (records directly to 5araang.in Analytics + WSS, with VPS fallback)
   useEffect(() => {
@@ -447,7 +474,9 @@ export default function App() {
     try { return !sessionStorage.getItem('wh_logs'); } catch { return true; }
   });
 
-  const fetchData = async () => {
+  const [sseConnected, setSseConnected] = useState(false);
+
+  const fetchData = async ({ silent = false } = {}) => {
     if (!user?.id && !user?.email) {
       setStats(null);
       setKeys([]);
@@ -458,22 +487,15 @@ export default function App() {
       return;
     }
 
-    if (!stats) setLoadingStats(true);
-    if (!keys || keys.length === 0) setLoadingKeys(true);
-    if (!logs || logs.length === 0) setLoadingLogs(true);
+    if (!silent) {
+      if (!stats) setLoadingStats(true);
+      if (!keys || keys.length === 0) setLoadingKeys(true);
+      if (!logs || logs.length === 0) setLoadingLogs(true);
+    }
 
-    const headers = {
-      ...(user?.id ? { 'x-user-id': user.id } : {}),
-      ...(user?.email ? { 'x-user-email': user.email } : {})
-    };
-
-    // Ensure profile is synced into Supabase SQL and local_db.json
+    // Security: strictly rely on Authorization: Bearer <JWT> (no spoofable x-user-id/email headers)
     try {
-      api('/api/user/profile', { headers }).catch(() => { });
-    } catch { }
-
-    try {
-      const r = await api('/api/user/stats', { headers });
+      const r = await api('/api/user/stats');
       if (r.status === 401) {
         try {
           localStorage.removeItem('wh_token');
@@ -500,10 +522,10 @@ export default function App() {
           sessionStorage.setItem('wh_user', JSON.stringify(updatedUser));
         }
       }
-    } catch (e) { /* silent */ } finally { setLoadingStats(false); }
+    } catch { /* silent */ } finally { setLoadingStats(false); }
 
     try {
-      const r = await api('/api/user/keys', { headers });
+      const r = await api('/api/user/keys');
       const d = await r.json();
       if (d.success) {
         setKeys(d.keys || []);
@@ -511,10 +533,10 @@ export default function App() {
           sessionStorage.setItem('wh_keys', JSON.stringify(d.keys || []));
         } catch { }
       }
-    } catch (e) { /* silent */ } finally { setLoadingKeys(false); }
+    } catch { /* silent */ } finally { setLoadingKeys(false); }
 
     try {
-      const r = await api('/api/user/logs', { headers });
+      const r = await api('/api/user/logs');
       const d = await r.json();
       if (d.success) {
         setLogs(d.logs || []);
@@ -522,66 +544,78 @@ export default function App() {
           sessionStorage.setItem('wh_logs', JSON.stringify(d.logs || []));
         } catch { }
       }
-    } catch (e) { /* silent */ } finally { setLoadingLogs(false); }
+    } catch { /* silent */ } finally { setLoadingLogs(false); }
   };
 
+  // Load initial user + workspace data ONCE per login & connect real-time SSE stream (NO constant polling!)
   useEffect(() => {
-    fetchData();
-    if (!user?.id && !user?.email) return;
+    try { localStorage.removeItem('wh_key_cache'); } catch { }
+    if (!user?.id && !user?.email) {
+      fetchData();
+      setSseConnected(false);
+      return;
+    }
     const uid = user.id || user.email;
+    fetchData();
     setWorkspaceData(loadLocalWorkspace(uid));
     fetchWorkspaceOverview(uid).then((ov) => {
       if (ov) setWorkspaceData(ov);
     });
-    const onFocus = () => {
-      fetchData();
-      fetchWorkspaceOverview(uid).then((ov) => {
-        if (ov) setWorkspaceData(ov);
-      });
-    };
-    window.addEventListener('focus', onFocus);
-    const timer = setInterval(() => {
-      fetchData();
-      fetchWorkspaceOverview(uid).then((ov) => {
-        if (ov) setWorkspaceData(ov);
-      });
-    }, 8000);
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      clearInterval(timer);
-    };
-  }, [user]);
 
-  const handleOpenConvertToApi = (draft) => {
-    setApiConvertDraft(draft || null);
-    setWsSubTab('api');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+    // Subscribe to real-time SSE push events instead of polling every 8 seconds!
+    let es = null;
+    try {
+      const token = localStorage.getItem('wh_token') || sessionStorage.getItem('wh_token');
+      if (token && typeof window !== 'undefined' && typeof window.EventSource === 'function') {
+        es = new EventSource(`${API_BASE}/api/workspace/events?token=${encodeURIComponent(token)}`);
+        es.onopen = () => setSseConnected(true);
+        es.onmessage = (ev) => {
+          try {
+            const evt = JSON.parse(ev.data || '{}');
+            if (evt.type === 'connected') {
+              setSseConnected(true);
+            } else if (evt.type === 'message_sent' || evt.type === 'api_key_changed' || evt.type === 'meta_cloud_status') {
+              fetchData({ silent: true });
+            } else if (evt.type === 'incoming_message') {
+              fetchData({ silent: true });
+              fetchWorkspaceOverview(uid).then((ov) => {
+                if (ov) setWorkspaceData(ov);
+              });
+            }
+          } catch { }
+        };
+        es.onerror = () => {
+          setSseConnected(false);
+          // Close cleanly if endpoint isn't deployed yet to avoid browser reconnect spam
+          if (es && es.readyState === EventSource.CLOSED) {
+            es.close();
+          }
+        };
+      }
+    } catch { }
+
+    return () => {
+      setSseConnected(false);
+      if (es) es.close();
+    };
+  }, [user?.id, user?.email]);
 
   const handleCreateKey = async (name, allowed_domains = '*') => {
     try {
       const res = await api('/api/user/keys', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(user?.id ? { 'x-user-id': user.id } : {})
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name?.trim() || 'Production Key', allowed_domains })
       });
       const data = await res.json();
       if (data.success) {
-        if (data.apiKey && data.keyRecord?.id) {
-          try {
-            const cache = JSON.parse(localStorage.getItem('wh_key_cache') || '{}');
-            cache[data.keyRecord.id] = data.apiKey;
-            localStorage.setItem('wh_key_cache', JSON.stringify(cache));
-          } catch { }
-        }
-        fetchData();
-        showToast('API key generated successfully.');
+        fetchData({ silent: true });
+        showToast('API key generated — copy it now.');
         return data;
+      } else {
+        showToast(data.error || 'Could not create key.');
       }
-    } catch (e) {
+    } catch {
       showToast('Error creating key.');
     }
   };
@@ -590,17 +624,16 @@ export default function App() {
     try {
       const res = await api(`/api/user/keys/${id}`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(user?.id ? { 'x-user-id': user.id } : {})
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
       });
       const data = await res.json();
       if (data.success) {
-        fetchData();
-        showToast('API key origin updated.');
+        fetchData({ silent: true });
+        showToast('Allowed domains updated.');
         return true;
+      } else {
+        showToast(data.error || 'Could not update key.');
       }
     } catch {
       showToast('Error updating API key.');
@@ -612,13 +645,10 @@ export default function App() {
     if (!confirm('Revoke this key? All requests using it will stop working immediately.')) return;
     setKeys(prev => prev.filter(k => k.id !== id));
     try {
-      await api(`/api/user/keys/${id}`, {
-        method: 'DELETE',
-        headers: user?.id ? { 'x-user-id': user.id } : {}
-      });
-      fetchData();
+      await api(`/api/user/keys/${id}`, { method: 'DELETE' });
+      fetchData({ silent: true });
       showToast('Key revoked.');
-    } catch (e) { showToast('Error revoking key.'); }
+    } catch { showToast('Error revoking key.'); }
   };
 
   const handleAuthSuccess = (u, token) => {
@@ -685,22 +715,14 @@ export default function App() {
 
   // Quota & Tier calculation
   const currentPlan = (stats?.profile?.plan || user?.plan || 'free').toLowerCase();
-  const hasOwnDevice = Boolean(stats?.profile?.has_own_device);
+  const metaConnected = Boolean(stats?.metaConnected);
+  const hasOwnDevice = Boolean(stats?.profile?.has_own_device || stats?.hasOwnDevice || metaConnected);
   const isPro = currentPlan === 'pro';
   const isBasic = currentPlan === 'basic' || currentPlan === 'starter_pro';
   const isStarter = isPro || isBasic;
-  const isUnlimited = Boolean(stats?.isUnlimited || (isPro && hasOwnDevice));
-  const expectedTierLimit = isPro
-    ? (hasOwnDevice ? 999999999 : 5000)
-    : isBasic
-      ? (hasOwnDevice ? 5000 : 1000)
-      : (hasOwnDevice ? 1000 : 300);
-  const dailyLimit = isUnlimited ? 999999999 : Math.max(stats?.limit || 0, expectedTierLimit);
-  const planLabel = isPro
-    ? (hasOwnDevice ? 'Pro (Unlimited · Own WA)' : 'Pro (5,000/day)')
-    : isBasic
-      ? (hasOwnDevice ? 'Basic (5,000/day · Own WA)' : 'Basic (1,000/day)')
-      : (hasOwnDevice ? 'Free + Own WhatsApp (1,000/day)' : 'Free (300/day)');
+  const isUnlimited = isPro;
+  const dailyLimit = isPro ? 999999999 : isBasic ? 5000 : 100;
+  const planLabel = isPro ? 'Pro (Unlimited)' : isBasic ? 'Basic (5,000/day)' : 'Free (100/day)';
   const msgsToday = stats?.usedToday ?? (stats?.today?.sent ?? 0);
   const remaining = isUnlimited ? 999999999 : Math.max(0, dailyLimit - msgsToday);
   const usagePct = isUnlimited ? 5 : (dailyLimit > 0 ? Math.min(100, Math.round((msgsToday / dailyLimit) * 100)) : 0);
@@ -852,7 +874,7 @@ export default function App() {
                     <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#1A1916] text-white text-xs font-semibold">2</span>
                     <h3 className="text-base font-semibold text-[#1A1916]">Choose your WhatsApp</h3>
                     <p className="text-sm text-[#6B6860] leading-relaxed">
-                      Start instantly on our Shared Pool or link your own WhatsApp via QR for higher limits.
+                      Link your WhatsApp by scanning the QR code to start sending.
                     </p>
                   </div>
 
@@ -869,7 +891,7 @@ export default function App() {
                 <div className="rounded-2xl bg-[#1A1916] text-white p-8 sm:p-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
                   <div className="space-y-1.5">
                     <h3 className="text-2xl font-semibold tracking-tight">Ready to send your first message?</h3>
-                    <p className="text-sm text-white/65">Start free with 300 msgs/day on Shared or 1,000 msgs/day on your own WhatsApp.</p>
+                    <p className="text-sm text-white/65">Start free with 100 messages per day on your own WhatsApp.</p>
                   </div>
                   <button
                     onClick={() => navigateTab(user ? 'workspace' : 'signup')}
@@ -1006,7 +1028,7 @@ export default function App() {
                     <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAFAFA] space-y-2">
                       <h3 className="text-sm font-semibold text-[#1A1916]">Is there a free WhatsApp API plan?</h3>
                       <p className="text-sm text-[#6B6860] leading-relaxed">
-                        Yes. You get 300 messages/day on our Shared Pool or 1,000 messages/day when you link your own WhatsApp — free with no credit card required.
+                        Yes. You get 100 messages per day when you link your own WhatsApp — free with no credit card required.
                       </p>
                     </div>
                     <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAFAFA] space-y-2">
@@ -1024,7 +1046,7 @@ export default function App() {
                     <div className="p-6 rounded-2xl border border-[#E5E5E5] bg-[#FAFAFA] space-y-2">
                       <h3 className="text-sm font-semibold text-[#1A1916]">What payment methods are supported?</h3>
                       <p className="text-sm text-[#6B6860] leading-relaxed">
-                        Basic (₹100/mo) and Pro (₹299/mo) support UPI AutoPay (GPay, PhonePe, Paytm) and Cards via Razorpay, with 1-click cancellation anytime.
+                        Basic (₹99/mo) and Pro (₹299/mo) support UPI AutoPay (GPay, PhonePe, Paytm) and Cards via Razorpay, with 1-click cancellation anytime.
                       </p>
                     </div>
                   </div>
@@ -1115,13 +1137,6 @@ export default function App() {
                     {(META_APP_REVIEW_MODE
                       ? [
                         {
-                          id: 'instagram',
-                          label: 'Instagram',
-                          icon: Instagram,
-                          badge: 'Live',
-                          badgeGreen: true
-                        },
-                        {
                           id: 'telegram',
                           label: 'Telegram',
                           icon: Send,
@@ -1142,7 +1157,8 @@ export default function App() {
                           id: 'ai',
                           label: 'AI Assistant',
                           icon: Bot,
-                          badge: null
+                          badge: isPro ? 'Pro' : 'PRO',
+                          badgeGreen: isPro
                         },
                         {
                           id: 'connectors',
@@ -1165,13 +1181,6 @@ export default function App() {
                           icon: Smartphone,
                           badge: hasOwnDevice ? 'Live' : 'Link',
                           badgeGreen: hasOwnDevice
-                        },
-                        {
-                          id: 'instagram',
-                          label: 'Instagram',
-                          icon: Instagram,
-                          badge: 'Beta',
-                          badgeGreen: true
                         },
                         {
                           id: 'telegram',
@@ -1352,11 +1361,7 @@ export default function App() {
                 {/* WORKSPACE CONTENT BODY — Full width next to sidebar */}
                 <div className="p-3 sm:p-4 w-full flex-1">
                   {META_APP_REVIEW_MODE ? (
-                    wsSubTab === 'telegram' ? (
-                      <TelegramComingSoonView />
-                    ) : (
-                      <InstagramView showToast={showToast} />
-                    )
+                    <TelegramComingSoonView />
                   ) : (
                     <>
                       {wsSubTab === 'home' && (
@@ -1371,9 +1376,8 @@ export default function App() {
                       dailyLimit={dailyLimit}
                       isUnlimited={isUnlimited}
                       activeApiKey={activeTestKey}
-                      onNavigate={(tab) => { setWsSubTab(tab); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
-                      onConvertToApi={handleOpenConvertToApi}
-                      onRefreshStats={fetchData}
+                      onNavigate={(tab, subId = '') => { setWsSubTab(tab, subId); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                      onRefreshStats={() => fetchData({ silent: true })}
                       showToast={showToast}
                     />
                   )}
@@ -1384,7 +1388,14 @@ export default function App() {
                         user={user}
                         workspace={workspaceData}
                         setWorkspace={setWorkspaceData}
-                        onConvertToApi={handleOpenConvertToApi}
+                        isPro={isPro}
+                        currentPlan={currentPlan}
+                        urlFlowId={wsSubId}
+                        onSyncFlowUrl={(flowId, opts) => setWsSubTab('automations', flowId || '', opts)}
+                        onOpenUpgrade={(plan = 'pro') => {
+                          setSelectedUpgradePlan(plan);
+                          setIsUpgradeModalOpen(true);
+                        }}
                         showToast={showToast}
                       />
                     ) : (
@@ -1395,7 +1406,15 @@ export default function App() {
                   {wsSubTab === 'ai' && (
                     hasOwnDevice ? (
                       <AiSettingsView
-                        onNavigate={(tab) => setWsSubTab(tab)}
+                        user={user}
+                        workspace={workspaceData}
+                        isPro={isPro}
+                        currentPlan={currentPlan}
+                        onOpenUpgrade={(plan = 'pro') => {
+                          setSelectedUpgradePlan(plan);
+                          setIsUpgradeModalOpen(true);
+                        }}
+                        onNavigate={(tab, subId = '') => setWsSubTab(tab, subId)}
                         showToast={showToast}
                       />
                     ) : (
@@ -1469,12 +1488,9 @@ export default function App() {
                     <DeviceConnectSection
                       user={user}
                       stats={stats}
-                      onStatusChange={fetchData}
+                      onStatusChange={() => fetchData({ silent: true })}
+                      showToast={showToast}
                     />
-                  )}
-
-                  {wsSubTab === 'instagram' && (
-                    <InstagramView key={`ig-${copilotTick}`} showToast={showToast} />
                   )}
 
                   {wsSubTab === 'telegram' && (
@@ -1488,13 +1504,15 @@ export default function App() {
                       logs={logs}
                       loadingLogs={loadingLogs}
                       hasOwnDevice={hasOwnDevice}
+                      metaConnected={metaConnected}
+                      sseConnected={sseConnected}
                       activeKey={activeTestKey}
-                      initialConvertDraft={apiConvertDraft}
                       onCreateKey={handleCreateKey}
                       onRevokeKey={handleRevokeKey}
                       onUpdateKey={handleUpdateKey}
                       onOpenGenerateKey={() => setIsGenKeyOpen(true)}
-                      onRefreshLogs={fetchData}
+                      onRefreshLogs={() => fetchData({ silent: true })}
+                      onNavigate={(tab) => setWsSubTab(tab)}
                       showToast={showToast}
                     />
                   )}
@@ -1541,6 +1559,14 @@ export default function App() {
         {/* TAB 3C: CONTACT & SUPPORT */}
         {activeTab === 'contact' && (
           <ContactPage />
+        )}
+
+        {/* TAB 3D: PRIVACY POLICY & TERMS OF SERVICE */}
+        {activeTab === 'privacy' && (
+          <PrivacyPolicyPage onNavigate={navigateTab} />
+        )}
+        {activeTab === 'terms' && (
+          <TermsOfServicePage onNavigate={navigateTab} />
         )}
 
         {/* TAB 4: DEVELOPER BLOG (hidden during Meta App Review) */}
@@ -1642,6 +1668,18 @@ export default function App() {
                 className="hover:text-[#1A1916] transition-colors cursor-pointer"
               >
                 Contact
+              </button>
+              <button
+                onClick={() => navigateTab('privacy')}
+                className="hover:text-[#1A1916] transition-colors cursor-pointer"
+              >
+                Privacy
+              </button>
+              <button
+                onClick={() => navigateTab('terms')}
+                className="hover:text-[#1A1916] transition-colors cursor-pointer"
+              >
+                Terms
               </button>
               <button
                 onClick={() => navigateTab(user ? 'workspace' : 'login')}

@@ -1,6 +1,5 @@
 /**
  * WhatsApp Multi-Device Direct Gateway Engine
- * - adm/          : Unlimited Admin WhatsApp connections (Shared Gateway Pool for Free/Pro users)
  * - wa/<userId>/  : Strictly isolated per-user WhatsApp sessions (BYOD - API key bound exclusively to own device)
  * Powered by @whiskeysockets/baileys with AES-256 encrypted session backup.
  */
@@ -19,19 +18,13 @@ const fs = require('fs');
 const { encrypt } = require('./lib/crypto');
 const AntiBanQueue = require('./lib/antiBanQueue');
 
-const ADMIN_POOL_DIR = path.join(__dirname, 'adm');
 const USER_SESSIONS_DIR = path.join(__dirname, 'wa');
 
 // Legacy directories for one-time non-destructive migration
-const LEGACY_SHARED_DIR = path.join(__dirname, 'wa_session');
-const LEGACY_POOL_DIR = path.join(__dirname, 'wa_pool');
 const LEGACY_SESSIONS_DIR = path.join(__dirname, 'sessions');
 
-if (!fs.existsSync(ADMIN_POOL_DIR)) {
-    fs.mkdirSync(ADMIN_POOL_DIR, { recursive: true });
-}
 if (!fs.existsSync(USER_SESSIONS_DIR)) {
-    fs.mkdirSync(USER_SESSIONS_DIR, { recursive: true });
+    fs.mkdirSync(USER_SESSIONS_DIR, { recursive: true, mode: 0o700 });
 }
 
 /**
@@ -49,7 +42,7 @@ function copyDirIfMissing(srcDir, destDir) {
     try {
         if (!fs.existsSync(srcDir) || fs.existsSync(path.join(destDir, 'creds.json'))) return;
         if (!fs.existsSync(path.join(srcDir, 'creds.json'))) return;
-        fs.mkdirSync(destDir, { recursive: true });
+        fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
         fs.cpSync(srcDir, destDir, { recursive: true, force: false });
         console.log(`[WHATSAPP-GW MIGRATE] Migrated session ${path.basename(srcDir)} -> ${destDir}`);
     } catch (e) {
@@ -97,7 +90,7 @@ class SessionInstance {
         this.isInitializing = true;
 
         if (!fs.existsSync(this.sessionDir)) {
-            fs.mkdirSync(this.sessionDir, { recursive: true });
+            fs.mkdirSync(this.sessionDir, { recursive: true, mode: 0o700 });
         }
 
         try {
@@ -150,9 +143,6 @@ class SessionInstance {
                     this.isInitializing = false;
                     try {
                         this.currentQrDataUrl = await QRCode.toDataURL(qr, { margin: 2, scale: 7 });
-                        const qrBuffer = await QRCode.toBuffer(qr, { margin: 2, scale: 7 });
-                        fs.writeFileSync(path.join(this.sessionDir, 'qr.png'), qrBuffer);
-                        fs.writeFileSync(path.join(this.sessionDir, 'qr.raw'), qr);
                     } catch (qrErr) {
                         console.error(`[WHATSAPP-GW ${this.id}] QR generation error:`, qrErr.message);
                     }
@@ -416,12 +406,6 @@ class SessionInstance {
 
 class WhatsAppGatewayService {
     constructor() {
-        // 1. Unlimited Admin Gateway Pool stored strictly in adm/ (adm/adm_1, adm/adm_2, ...)
-        this.adminPool = new Map();
-        this.shared = new SessionInstance('adm_1', path.join(ADMIN_POOL_DIR, 'adm_1'));
-        this.adminPool.set('adm_1', this.shared);
-
-        // 2. Strictly isolated per-user sessions stored in wa/<userId>/
         this.userSessions = new Map();
 
         // Callback hook to sync DB
@@ -433,21 +417,6 @@ class WhatsAppGatewayService {
     }
 
     _migrateLegacyFolders() {
-        // Migrate legacy wa_session -> adm/adm_1
-        copyDirIfMissing(LEGACY_SHARED_DIR, path.join(ADMIN_POOL_DIR, 'adm_1'));
-
-        // Migrate legacy wa_pool/* -> adm/*
-        if (fs.existsSync(LEGACY_POOL_DIR)) {
-            for (const entry of fs.readdirSync(LEGACY_POOL_DIR, { withFileTypes: true })) {
-                if (entry.isDirectory()) {
-                    const safeSlot = sanitizeId(entry.name);
-                    if (safeSlot) {
-                        copyDirIfMissing(path.join(LEGACY_POOL_DIR, entry.name), path.join(ADMIN_POOL_DIR, safeSlot));
-                    }
-                }
-            }
-        }
-
         // Migrate legacy sessions/* -> wa/*
         if (fs.existsSync(LEGACY_SESSIONS_DIR)) {
             for (const entry of fs.readdirSync(LEGACY_SESSIONS_DIR, { withFileTypes: true })) {
@@ -463,31 +432,6 @@ class WhatsAppGatewayService {
 
     async init() {
         this._migrateLegacyFolders();
-
-        // 1. Auto-load ALL saved Admin pool sessions in adm/
-        try {
-            if (this.shared.hasSavedCreds()) {
-                this.shared.init().catch(() => {});
-            }
-
-            if (fs.existsSync(ADMIN_POOL_DIR)) {
-                const entries = fs.readdirSync(ADMIN_POOL_DIR, { withFileTypes: true });
-                for (const entry of entries) {
-                    if (entry.isDirectory()) {
-                        const slotId = sanitizeId(entry.name);
-                        if (!slotId || this.adminPool.has(slotId)) continue;
-                        const slotDir = path.join(ADMIN_POOL_DIR, slotId);
-                        if (fs.existsSync(path.join(slotDir, 'creds.json'))) {
-                            const node = new SessionInstance(slotId, slotDir);
-                            this.adminPool.set(slotId, node);
-                            node.init().catch(() => {});
-                        }
-                    }
-                }
-            }
-        } catch (e) {
-            console.warn('[WHATSAPP-GW ADM POOL] Auto-load warning:', e.message);
-        }
 
         // 2. Auto-load ALL saved per-user WhatsApp sessions in wa/<userId>/ so they stay online across restarts
         try {
@@ -509,94 +453,6 @@ class WhatsAppGatewayService {
         }
     }
 
-    getReadyAdminSessions() {
-        const list = [];
-        for (const session of this.adminPool.values()) {
-            if (session && session.ready && session.sock && !session.isDestroyed) {
-                list.push(session);
-            }
-        }
-        return list;
-    }
-
-    pickBestAdminSession() {
-        const readyNodes = this.getReadyAdminSessions();
-        if (readyNodes.length === 0) return null;
-        if (readyNodes.length === 1) return readyNodes[0];
-
-        const now = Date.now();
-        const minPending = Math.min(...readyNodes.map(n => n.getQueueStats().pending));
-        const lowestQueueNodes = readyNodes.filter(n => n.getQueueStats().pending === minPending);
-
-        const idleNodes = lowestQueueNodes.filter(
-            n => !n.getQueueStats().isProcessing && (now - (n.lastDispatchedAt || 0) > 8000)
-        );
-
-        const pool = idleNodes.length > 0 ? idleNodes : lowestQueueNodes;
-        const randomIndex = Math.floor(Math.random() * pool.length);
-        return pool[randomIndex];
-    }
-
-    getAdminPoolStatus() {
-        const nodes = [];
-        for (const s of this.adminPool.values()) {
-            if (s.isDestroyed) continue;
-            const q = s.getQueueStats();
-            nodes.push({
-                id: s.id,
-                ready: Boolean(s.ready),
-                phone: s.connectedPhone ? `+${s.connectedPhone}` : null,
-                pendingQueue: q.pending || 0,
-                isProcessing: Boolean(q.isProcessing),
-                totalDispatched: s.totalDispatched || 0,
-                lastDispatchedAt: s.lastDispatchedAt || null,
-                hasQr: Boolean(s.currentQrDataUrl),
-                qr: s.currentQrDataUrl || null
-            });
-        }
-        const readyNodes = nodes.filter(n => n.ready);
-        return {
-            ready: readyNodes.length > 0,
-            connectedPhone: readyNodes[0]?.phone || null,
-            connectedPhones: readyNodes.map(n => n.phone),
-            totalConnected: readyNodes.length,
-            totalNodes: nodes.length,
-            nodes
-        };
-    }
-
-    /**
-     * Unlimited Admin WhatsApp slots inside adm/
-     */
-    getOrCreateAdminSlot(slotId) {
-        const safeSlot = sanitizeId(slotId);
-        if (safeSlot && safeSlot !== 'new' && this.adminPool.has(safeSlot)) {
-            return this.adminPool.get(safeSlot);
-        }
-
-        // Reuse an existing unconnected slot before creating a new directory
-        for (const s of this.adminPool.values()) {
-            if (!s.ready && !s.isDestroyed) {
-                return s;
-            }
-        }
-
-        let idx = this.adminPool.size + 1;
-        let newSlotId = `adm_${idx}`;
-        while (this.adminPool.has(newSlotId)) {
-            idx++;
-            newSlotId = `adm_${idx}`;
-        }
-        const slotDir = path.join(ADMIN_POOL_DIR, newSlotId);
-        const newSession = new SessionInstance(newSlotId, slotDir);
-        this.adminPool.set(newSlotId, newSession);
-        newSession.init().catch(() => {});
-        return newSession;
-    }
-
-    /**
-     * Get or initialize a user's strictly isolated WhatsApp session inside wa/<userId>/
-     */
     getUserSession(userId, autoInit = true) {
         const safeId = sanitizeId(userId);
         if (!safeId) return null;
@@ -613,7 +469,7 @@ class WhatsAppGatewayService {
                 },
                 (id) => {
                     if (this.dbSyncCallback) {
-                        this.dbSyncCallback(id, { hasOwnDevice: false, phone: null, mode: 'shared' });
+                        this.dbSyncCallback(id, { hasOwnDevice: false, phone: null, mode: 'disconnected' });
                     }
                 }
             );
@@ -646,14 +502,14 @@ class WhatsAppGatewayService {
         if (userId) {
             const safeId = sanitizeId(userId);
             if (!safeId) {
-                return { mode: 'shared', isBYOD: false, ready: false, phone: null, hasQr: false, qr: null, timestamp: new Date().toISOString() };
+                return { mode: 'disconnected', isBYOD: false, ready: false, phone: null, hasQr: false, qr: null, timestamp: new Date().toISOString() };
             }
 
             if (this.userSessions.has(safeId)) {
                 const userSession = this.userSessions.get(safeId);
                 const userStatus = await userSession.getStatus();
                 return {
-                    mode: userStatus.ready ? 'own' : (userSession.hasSavedCreds() ? 'own' : 'shared'),
+                    mode: userStatus.ready ? 'own' : (userSession.hasSavedCreds() ? 'own' : 'disconnected'),
                     isBYOD: userStatus.ready || userSession.hasSavedCreds(),
                     ...userStatus
                 };
@@ -669,31 +525,18 @@ class WhatsAppGatewayService {
                 };
             }
 
-            const poolStatus = this.getAdminPoolStatus();
             return {
-                mode: 'shared',
+                mode: 'disconnected',
                 isBYOD: false,
                 ready: false,
                 phone: null,
                 hasQr: false,
                 qr: null,
-                sharedGatewayReady: poolStatus.ready,
                 timestamp: new Date().toISOString()
             };
         }
 
-        const poolStatus = this.getAdminPoolStatus();
-        const sharedStatus = await this.shared.getStatus();
-        return {
-            mode: 'shared',
-            isBYOD: false,
-            ...sharedStatus,
-            ready: poolStatus.ready,
-            phone: poolStatus.connectedPhone || sharedStatus.phone,
-            connectedPhones: poolStatus.connectedPhones,
-            totalConnected: poolStatus.totalConnected,
-            nodes: poolStatus.nodes
-        };
+        return { mode: 'disconnected', ready: false, phone: null };
     }
 
     async requestUserPairingCode(userId, phone) {
@@ -721,26 +564,11 @@ class WhatsAppGatewayService {
             attempts++;
         }
 
-        const qrRawPath = path.join(session.sessionDir, 'qr.raw');
-        if (!session.currentQrDataUrl && fs.existsSync(qrRawPath)) {
-            try {
-                const rawQr = fs.readFileSync(qrRawPath, 'utf8').trim();
-                if (rawQr) {
-                    session.currentQrDataUrl = await QRCode.toDataURL(rawQr, { margin: 2, scale: 7 });
-                }
-            } catch (_) {}
-        }
-
-        const qrPath = path.join(session.sessionDir, 'qr.png');
-        const hasFile = fs.existsSync(qrPath);
-
         return {
             success: true,
             ready: session.ready,
             phone: session.connectedPhone ? `+${session.connectedPhone}` : null,
-            qr: session.currentQrDataUrl || null,
-            hasQrFile: hasFile,
-            storedOnVps: true
+            qr: (await session.getStatus()).qr
         };
     }
 
@@ -796,13 +624,6 @@ class WhatsAppGatewayService {
         return { success: true, message: 'Disconnected own device successfully' };
     }
 
-    /**
-     * Strict Message Routing:
-     * 1. If user has their own WhatsApp in wa/<userId>/ (or options.forceOwnDevice):
-     *    -> ONLY send via their own wa/<userId>/ session. NEVER fall back to Admin or another user.
-     * 2. If user does NOT have their own WhatsApp (Shared Free/Pro user or Admin dispatch):
-     *    -> Route via Admin's unlimited adm/ pool.
-     */
     async sendMessage(userId, phone, message, options = {}) {
         const safeId = sanitizeId(userId);
         let userSession = safeId ? this.userSessions.get(safeId) : null;
@@ -813,52 +634,21 @@ class WhatsAppGatewayService {
             userSession = this.getUserSession(safeId, true);
         }
 
-        const mustUseOwnDevice = Boolean(options.forceOwnDevice || hasOwnOnDisk || (userSession && userSession.ready));
-
-        if (mustUseOwnDevice) {
-            if (userSession && userSession.ready && userSession.sock) {
-                const result = await userSession.sendMessage(phone, message, {
-                    ...options,
-                    route: 'own_device',
-                    minDelayMs: 2000,
-                    maxDelayMs: 2500,
-                    simulateTyping: true
-                });
-                return {
-                    ...result,
-                    senderMode: 'own_device',
-                    rateLimitApplied: 'none_direct_send'
-                };
-            }
-            const err = new Error('Your personal WhatsApp session is disconnected. Please scan QR in your workspace to reconnect.');
-            err.errorCode = 231;
-            err.code = 'WHATSAPP_DISCONNECTED';
-            err.contactUrl = 'https://whape.5araang.in/workspace';
-            throw err;
-        }
-
-        // Shared Gateway Mode: dispatch via Admin's unlimited adm/ pool
-        const chosenAdminNode = this.pickBestAdminSession();
-        if (chosenAdminNode && chosenAdminNode.ready && chosenAdminNode.sock) {
-            const result = await chosenAdminNode.sendMessage(phone, message, {
+        if (userSession && userSession.ready && userSession.sock) {
+            const result = await userSession.sendMessage(phone, message, {
                 ...options,
-                route: 'shared_admin_gateway',
-                minDelayMs: Math.max(4000, options.minDelayMs || 4000),
-                maxDelayMs: Math.max(5000, options.maxDelayMs || 5000),
+                route: 'own_device',
+                minDelayMs: 2000,
+                maxDelayMs: 2500,
                 simulateTyping: true
             });
             return {
                 ...result,
-                senderMode: 'shared_admin_gateway',
-                routedViaPhone: chosenAdminNode.connectedPhone ? `+${chosenAdminNode.connectedPhone}` : null,
-                routedViaNode: chosenAdminNode.id,
-                activePoolSize: this.getReadyAdminSessions().length,
-                rateLimitApplied: 'smart_idle_pool_load_balanced'
+                senderMode: 'own_device',
+                rateLimitApplied: 'none_direct_send'
             };
         }
-
-        // No WhatsApp session is connected — fail cleanly instead of fake simulated delivery
-        const err = new Error('WhatsApp service is currently disconnected. Please reconnect in your dashboard or contact support.');
+        const err = new Error('Your personal WhatsApp session is disconnected. Please scan QR in your workspace to reconnect.');
         err.errorCode = 231;
         err.code = 'WHATSAPP_DISCONNECTED';
         err.contactUrl = 'https://whape.5araang.in/workspace';
@@ -904,102 +694,8 @@ class WhatsAppGatewayService {
     }
 
     getQueueStats(userId) {
-        const safeId = sanitizeId(userId);
-        const userSession = safeId ? this.userSessions.get(safeId) : null;
-        if (userSession) return userSession.getQueueStats();
-        return this.shared.getQueueStats();
-    }
-
-    // Admin pool pairing, QR, and logout (supports unlimited WhatsApp nodes in adm/)
-    async requestPairingCode(phone, slotId = null) {
-        const safeSlot = sanitizeId(slotId);
-        const target = (safeSlot && safeSlot !== 'new' && this.adminPool.has(safeSlot))
-            ? this.adminPool.get(safeSlot)
-            : (this.shared.ready ? this.getOrCreateAdminSlot('new') : this.shared);
-        const res = await target.requestPairingCode(phone);
-        return { ...res, slotId: target.id };
-    }
-
-    async logout(slotId = null) {
-        const safeSlot = sanitizeId(slotId);
-        if (safeSlot && this.adminPool.has(safeSlot) && safeSlot !== 'adm_1') {
-            const target = this.adminPool.get(safeSlot);
-            await target.logout(false);
-            this.adminPool.delete(safeSlot);
-            return { success: true, slotId: safeSlot, message: `Node ${safeSlot} disconnected and removed from adm/ pool` };
-        }
-        return this.shared.logout(false);
-    }
-
-    async getSharedQr(forceRefresh = false, slotId = null) {
-        const safeSlot = sanitizeId(slotId);
-        const target = (safeSlot && safeSlot !== 'new' && this.adminPool.has(safeSlot))
-            ? this.adminPool.get(safeSlot)
-            : (this.shared.ready ? this.getOrCreateAdminSlot('new') : this.shared);
-
-        if (target.ready) {
-            return {
-                success: true,
-                slotId: target.id,
-                ready: true,
-                phone: target.connectedPhone ? `+${target.connectedPhone}` : null,
-                qr: null,
-                pool: this.getAdminPoolStatus()
-            };
-        }
-
-        const isQrStale = !target.currentQrDataUrl ||
-            !target.lastQrAt ||
-            (Date.now() - target.lastQrAt > 45000);
-
-        if (forceRefresh || isQrStale || !target.sock) {
-            target.clearReconnectTimer();
-            try {
-                if (target.sock) {
-                    target.sock.ev.removeAllListeners();
-                    target.sock.end(new Error('Refreshing admin QR'));
-                }
-            } catch (_) {}
-            target.sock = null;
-            target.ready = false;
-            target.currentQrRaw = null;
-            target.currentQrDataUrl = null;
-            target.lastQrAt = 0;
-            target.qrAttempts = 0;
-            if (forceRefresh) {
-                target.cleanupSession();
-            }
-            target.isInitializing = false;
-            target.init().catch(() => {});
-        }
-
-        let attempts = 0;
-        while (!target.currentQrDataUrl && !target.ready && attempts < 26) {
-            await new Promise(r => setTimeout(r, 350));
-            attempts++;
-        }
-
-        return {
-            success: true,
-            slotId: target.id,
-            ready: target.ready,
-            phone: target.connectedPhone ? `+${target.connectedPhone}` : null,
-            qr: target.currentQrDataUrl || null,
-            pool: this.getAdminPoolStatus()
-        };
-    }
-
-    async refreshSharedQr(slotId = null) {
-        return this.getSharedQr(true, slotId);
-    }
-
-    get ready() {
-        return this.getReadyAdminSessions().length > 0;
-    }
-
-    get connectedPhone() {
-        const readyNodes = this.getReadyAdminSessions();
-        return readyNodes[0]?.connectedPhone || null;
+        return this.userSessions.get(sanitizeId(userId))?.getQueueStats() ||
+            { pending: 0, isProcessing: false, totalSent: 0 };
     }
 }
 

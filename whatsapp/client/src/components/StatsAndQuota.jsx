@@ -13,7 +13,7 @@ export default function StatsAndQuota({ stats, loading, onUpgradeClick }) {
     );
   }
 
-  const { limit = 300, usedToday = 0, remainingToday = 300, totalSent = 0, isUnlimited = false, profile = {} } = stats || {};
+  const { limit = 100, usedToday = 0, remainingToday = 100, totalSent = 0, isUnlimited = false, profile = {} } = stats || {};
   const plan = (profile.plan || 'free').toLowerCase();
   const isPro = plan === 'pro';
   const isBasic = plan === 'basic' || plan === 'starter_pro';
@@ -65,7 +65,7 @@ export default function StatsAndQuota({ stats, loading, onUpgradeClick }) {
             className="mt-5 w-full py-2 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[12px] font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Active Plan: Pro ({unlimited ? 'Unlimited · Own WA' : '5,000/day · Shared'})</span>
+            <span>Active Plan: Pro (Unlimited)</span>
           </button>
         ) : isBasic ? (
           <button
@@ -80,7 +80,7 @@ export default function StatsAndQuota({ stats, loading, onUpgradeClick }) {
             onClick={onUpgradeClick}
             className="mt-5 w-full py-2 rounded-md bg-[#F5F5F5] hover:bg-[#EBEBEB] border border-[#E5E5E5] text-[#1A1916] text-[12px] font-medium transition-colors cursor-pointer"
           >
-            Upgrade: Basic ₹100 or Pro ₹299/mo
+            Upgrade: Basic ₹99 or Pro ₹299/mo
           </button>
         )}
       </div>
@@ -108,16 +108,16 @@ export default function StatsAndQuota({ stats, loading, onUpgradeClick }) {
           <div className="flex items-center justify-between mb-4">
             <span className="font-mono text-[11px] text-[#B0AEA8] tracking-wider">ROUTING MODE</span>
             <span className="font-mono text-[11px] text-[#0F9B4B] bg-[#ECFBF3] px-2 py-0.5 rounded border border-[rgba(37,211,102,0.25)]">
-              {profile.has_own_device ? 'Own WhatsApp' : 'Admin Pool'}
+              {profile.has_own_device ? 'Own WhatsApp' : 'Connection required'}
             </span>
           </div>
           <div className="text-4xl font-bold text-[#1A1916] tracking-tight">
-            {profile.has_own_device ? 'Isolated' : 'Shared'}
+            {profile.has_own_device ? 'Isolated' : 'Disconnected'}
           </div>
           <p className="text-[13px] text-[#6B6860] font-normal mt-2 leading-relaxed">
             {profile.has_own_device
               ? 'Your API keys strictly send via your own isolated WhatsApp session.'
-              : 'Sending via Admin pool. Connect your own WhatsApp to increase limits.'}
+              : 'Connect your WhatsApp to start sending messages.'}
           </p>
         </div>
         <div className="pt-4 border-t border-[#E5E5E5] font-mono text-[11px] text-[#B0AEA8]">

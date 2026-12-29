@@ -17,16 +17,15 @@ import {
 } from '../../lib/workspaceApi';
 
 const QUICK_PROMPTS = [
-  'Build a complete tattoo shop booking bot on Telegram with date & slot availability check',
-  'Build a dress shop order bot on Telegram with blouse stitching (+₹500) & pre-pleating logic',
-  'Create a clinic appointment booking flow on WhatsApp with doctor & slot picker',
-  'Create an Instagram Reel comment-to-DM rule for LINK and PRICE'
+  'Build a 1-2-3-4 numbered menu bot on WhatsApp for my store prices, timings, and orders',
+  'Create a keyword auto-reply bot on WhatsApp for PRICE, MENU, and ADDRESS',
+  'Build a Telegram bot with order options and instant replies',
+  'Set up a lead capture bot on WhatsApp that asks customer name and notifies my team'
 ];
 
 const KIND_LABELS = {
   whatsapp: 'WhatsApp',
   telegram: 'Telegram',
-  instagram: 'Instagram',
   product: 'Catalog',
   ai: 'AI Assistant'
 };
@@ -34,7 +33,7 @@ const KIND_LABELS = {
 const INITIAL_MSG = {
   role: 'assistant',
   content:
-    'Hi! Tell me what automation you want in plain words — I can build unlimited WhatsApp flows, Telegram Bot rules & buttons, Instagram Comment-to-DM rules, or Catalog items for you in seconds.',
+    'Hi! Tell me what bot automation you want in plain words — I can build WhatsApp keyword flows, 1-2-3-4 list menu pickers, Telegram Bot rules, or Catalog items for you in seconds.',
   created: []
 };
 

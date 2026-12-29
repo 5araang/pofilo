@@ -1,4 +1,4 @@
- package workspace
+package workspace
 
 import (
 	"fmt"
@@ -381,6 +381,9 @@ func (s *AccountStore) UpsertAccount(rec AccountRecord) (AccountRecord, error) {
 				existing.CanonicalEmail = CanonicalEmail(rec.Email)
 			}
 			if rec.Phone != "" {
+				if existing.Phone != rec.Phone {
+					existing.PhoneVerified = false
+				}
 				existing.Phone = rec.Phone
 			}
 			if rec.PhoneVerified {

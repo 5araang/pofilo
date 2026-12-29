@@ -1,6 +1,9 @@
 const crypto = require('crypto');
 
 // Master encryption key derived from environment or secure 256-bit seed
+if (process.env.NODE_ENV === 'production' && !(process.env.SESSION_SECRET || process.env.ADMIN_SECRET)) {
+    throw new Error('Configure SESSION_SECRET before starting the production gateway');
+}
 const ENCRYPTION_SECRET = process.env.SESSION_SECRET || process.env.ADMIN_SECRET || 'whape_master_enc_sec_2026_aes256';
 const KEY = crypto.createHash('sha256').update(ENCRYPTION_SECRET).digest();
 

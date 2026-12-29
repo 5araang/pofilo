@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const fs = require('fs');
-const path = require('path');
+const crypto = require('node:crypto');
 const { Resend } = require('resend');
 const db = require('../db');
 const { signToken, verifyToken } = require('../jwt');
@@ -10,23 +9,17 @@ const resendApiKey = process.env.RESEND_API_KEY || '';
 const resendFrom = process.env.RESEND_FROM_EMAIL || 'Whape <otp@qrwalla.in>';
 const resend = resendApiKey ? new Resend(resendApiKey) : null;
 
-const OTP_STORE_PATH = path.join(__dirname, '../.otp_store.json');
+const challenges = new Map();
 
 // Rate limiting maps (sliding window in memory)
 const ipSendRateMap = new Map();   // ip -> [timestamps]
 const ipVerifyRateMap = new Map(); // ip -> [timestamps]
 
-const SEND_COOLDOWN_MS = 60 * 1000;       // 60s cooldown between OTP emails per address
-const DEDUP_WINDOW_MS = 5 * 1000;         // 5s silent deduplication for double-clicks
-const OTP_TTL_MS = 10 * 60 * 1000;        // 10 minutes validity
-const VERIFIED_GRACE_MS = 60 * 1000;      // 60s idempotent grace window after verification
 const MAX_SEND_PER_IP_10M = 10;           // Max 10 send-otp requests per IP per 10m
 const MAX_VERIFY_PER_IP_10M = 20;         // Max 20 verify-otp requests per IP per 10m
 
 function getClientIp(req) {
-  const xff = req.headers['x-forwarded-for'];
-  if (xff) return xff.split(',')[0].trim();
-  return req.headers['cf-connecting-ip'] || req.ip || req.connection?.remoteAddress || 'unknown';
+  return req.ip || req.connection?.remoteAddress || 'unknown';
 }
 
 function checkIpRateLimit(map, ip, maxRequests, windowMs = 10 * 60 * 1000) {
@@ -43,149 +36,6 @@ function checkIpRateLimit(map, ip, maxRequests, windowMs = 10 * 60 * 1000) {
   return { allowed: true };
 }
 
-// Persistent OTP store: survives process restarts and multi-worker access
-function loadOtpStore() {
-  try {
-    if (fs.existsSync(OTP_STORE_PATH)) {
-      const data = JSON.parse(fs.readFileSync(OTP_STORE_PATH, 'utf8'));
-      const map = new Map();
-      const now = Date.now();
-      for (const [email, rec] of Object.entries(data)) {
-        if (rec.expiresAt > now) {
-          map.set(email, {
-            ...rec,
-            validCodes: new Set(rec.validCodes || (rec.otp ? [rec.otp] : []))
-          });
-        }
-      }
-      return map;
-    }
-  } catch (e) {
-    console.warn('[AUTH] Could not read OTP store:', e.message);
-  }
-  return new Map();
-}
-
-const otpStore = loadOtpStore();
-
-function saveOtpStore() {
-  try {
-    const obj = {};
-    const now = Date.now();
-    for (const [email, rec] of otpStore.entries()) {
-      if (rec.expiresAt > now) {
-        obj[email] = {
-          otp: rec.otp,
-          validCodes: Array.from(rec.validCodes || (rec.otp ? [rec.otp] : [])),
-          expiresAt: rec.expiresAt,
-          attempts: rec.attempts || 0,
-          lastSentAt: rec.lastSentAt || 0,
-          verifiedOtp: rec.verifiedOtp || null,
-          verifiedAt: rec.verifiedAt || null
-        };
-      }
-    }
-    fs.writeFileSync(OTP_STORE_PATH, JSON.stringify(obj, null, 2), 'utf8');
-  } catch (e) {
-    console.warn('[AUTH] Could not persist OTP store:', e.message);
-  }
-}
-
-/**
- * Always merge in-memory, disk, and Supabase OTP records for an email
- * so PM2 restarts or multi-worker setups never lose or desync an active OTP.
- */
-async function getMergedOtpRecord(cleanEmail) {
-  const now = Date.now();
-  const memRec = otpStore.get(cleanEmail);
-  const diskMap = loadOtpStore();
-  const diskRec = diskMap.get(cleanEmail);
-
-  let supaRec = null;
-  if (db.supabase) {
-    try {
-      const { data } = await db.supabase
-        .from('settings')
-        .select('value')
-        .eq('key', `whape_otp_${cleanEmail}`)
-        .maybeSingle();
-      if (data?.value && data.value.expiresAt > now) {
-        supaRec = data.value;
-      }
-    } catch (_) {}
-  }
-
-  const candidates = [memRec, diskRec, supaRec].filter(r => r && r.expiresAt > now);
-  if (candidates.length === 0) return null;
-
-  const mergedCodes = new Set();
-  let latestOtp = null;
-  let latestSentAt = 0;
-  let maxExpiresAt = 0;
-  let maxAttempts = 0;
-  let verifiedOtp = null;
-  let verifiedAt = null;
-
-  for (const c of candidates) {
-    if (c.otp) mergedCodes.add(String(c.otp));
-    if (c.validCodes) {
-      for (const code of c.validCodes) mergedCodes.add(String(code));
-    }
-    if ((c.lastSentAt || 0) >= latestSentAt) {
-      latestSentAt = c.lastSentAt || 0;
-      if (c.otp) latestOtp = String(c.otp);
-    }
-    if ((c.expiresAt || 0) > maxExpiresAt) maxExpiresAt = c.expiresAt;
-    if ((c.attempts || 0) > maxAttempts) maxAttempts = c.attempts || 0;
-    if (c.verifiedOtp && c.verifiedAt && (now - c.verifiedAt < VERIFIED_GRACE_MS)) {
-      verifiedOtp = String(c.verifiedOtp);
-      verifiedAt = c.verifiedAt;
-    }
-  }
-
-  const merged = {
-    otp: latestOtp || Array.from(mergedCodes).pop(),
-    validCodes: mergedCodes,
-    expiresAt: maxExpiresAt,
-    attempts: maxAttempts,
-    lastSentAt: latestSentAt,
-    verifiedOtp,
-    verifiedAt
-  };
-
-  otpStore.set(cleanEmail, merged);
-  return merged;
-}
-
-async function persistOtpRecord(cleanEmail, record) {
-  otpStore.set(cleanEmail, record);
-  saveOtpStore();
-  if (db.supabase) {
-    try {
-      await db.supabase.from('settings').upsert({
-        key: `whape_otp_${cleanEmail}`,
-        value: {
-          otp: record.otp,
-          validCodes: Array.from(record.validCodes || [record.otp]),
-          expiresAt: record.expiresAt,
-          attempts: record.attempts || 0,
-          lastSentAt: record.lastSentAt || Date.now(),
-          verifiedOtp: record.verifiedOtp || null,
-          verifiedAt: record.verifiedAt || null
-        },
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'key' });
-    } catch (_) {}
-  }
-}
-
-/**
- * Generate a random 6-digit numeric OTP
- */
-function generateOtp() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
-
 /**
  * POST /api/auth/send-otp
  * Generates and sends a 6-digit OTP code to the user's email via Resend with rate limiting
@@ -193,7 +43,7 @@ function generateOtp() {
 router.post('/send-otp', async (req, res) => {
   try {
     const { email } = req.body;
-    if (!email || !email.includes('@')) {
+    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.length > 254) {
       return res.status(400).json({ success: false, error: 'A valid email address is required.' });
     }
 
@@ -208,46 +58,12 @@ router.post('/send-otp', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const now = Date.now();
-    const existing = await getMergedOtpRecord(cleanEmail);
-
-    // 1. Silent deduplication if double-clicked within 5 seconds
-    if (existing && existing.lastSentAt && (now - existing.lastSentAt < DEDUP_WINDOW_MS)) {
-      console.log(`[AUTH] Deduplicated rapid send-otp for ${cleanEmail}`);
-      return res.json({
-        success: true,
-        message: `Verification code sent to ${cleanEmail}`,
-        cooldownSeconds: Math.ceil((SEND_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000)
-      });
+    if (!resend) return res.status(503).json({ success: false, error: 'Email verification is unavailable.' });
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const digest = crypto.createHash('sha256').update(cleanEmail + otp).digest('hex');
+    if (!await db.beginEmailChallenge(cleanEmail, digest, challenges)) {
+      return res.status(429).json({ success: false, error: 'Please wait 60 seconds before requesting a new code.', retryAfter: 60 });
     }
-
-    // 2. Per-email 60s rate limit cooldown
-    if (existing && existing.lastSentAt && (now - existing.lastSentAt < SEND_COOLDOWN_MS)) {
-      const waitSec = Math.ceil((SEND_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
-      return res.status(429).json({
-        success: false,
-        error: `A verification code was just sent to ${cleanEmail}. Please check your inbox or wait ${waitSec}s to request a new one.`,
-        retryAfter: waitSec
-      });
-    }
-
-    const validCodes = (existing && now < existing.expiresAt) ? new Set(existing.validCodes) : new Set();
-    const otp = generateOtp();
-    validCodes.add(otp);
-
-    const expiresAt = now + OTP_TTL_MS;
-    const newRecord = {
-      otp,
-      validCodes,
-      expiresAt,
-      attempts: 0, // Reset attempts when a fresh code is legitimately sent
-      lastSentAt: now,
-      verifiedOtp: null,
-      verifiedAt: null
-    };
-
-    // Persist before and after email dispatch so the code is immediately verifiable
-    await persistOtpRecord(cleanEmail, newRecord);
 
     // Send email via Resend
     const { data, error } = await resend.emails.send({
@@ -283,9 +99,10 @@ router.post('/send-otp', async (req, res) => {
         </body>
         </html>
       `
-    });
+    }).catch(error => ({ error }));
 
     if (error) {
+      await db.clearEmailChallenge(cleanEmail, digest, challenges);
       console.error('[Resend Error]:', error);
       return res.status(500).json({ success: false, error: 'Failed to dispatch email. Please check your address or try again.' });
     }
@@ -305,12 +122,12 @@ router.post('/send-otp', async (req, res) => {
 
 /**
  * POST /api/auth/verify-otp
- * Verifies the 6-digit OTP code with idempotent grace window and logs the user in
+ * Consumes a single-use email code and logs the user in
  */
 router.post('/verify-otp', async (req, res) => {
   try {
     const { email, otp, name } = req.body;
-    if (!email || !otp) {
+    if (typeof email !== 'string' || !otp) {
       return res.status(400).json({ success: false, error: 'Email and verification code are required.' });
     }
 
@@ -325,52 +142,12 @@ router.post('/verify-otp', async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const cleanOtp = otp.toString().replace(/\D/g, '').trim();
-    const now = Date.now();
+    const cleanOtp = String(otp).trim();
 
-    // Always merge in-memory, disk, and Supabase records so multi-worker or restarts never desync
-    const record = await getMergedOtpRecord(cleanEmail);
-
-    if (!record) {
-      return res.status(400).json({ success: false, error: 'No verification code was requested for this email, or it has expired.' });
+    const digest = crypto.createHash('sha256').update(cleanEmail + cleanOtp).digest('hex');
+    if (!/^\d{6}$/.test(cleanOtp) || !await db.consumeEmailChallenge(cleanEmail, digest, challenges)) {
+      return res.status(400).json({ success: false, error: 'Invalid or expired verification code.' });
     }
-
-    if (now > record.expiresAt) {
-      otpStore.delete(cleanEmail);
-      saveOtpStore();
-      return res.status(400).json({ success: false, error: 'Verification code has expired. Please request a new one.' });
-    }
-
-    // Idempotent grace window: if this exact code was just verified within 60s (e.g. auto-submit + button click), succeed!
-    const isRecentlyVerifiedSameCode =
-      record.verifiedOtp === cleanOtp &&
-      record.verifiedAt &&
-      (now - record.verifiedAt < VERIFIED_GRACE_MS);
-
-    if (!isRecentlyVerifiedSameCode && record.attempts >= 10) {
-      otpStore.delete(cleanEmail);
-      saveOtpStore();
-      return res.status(429).json({ success: false, error: 'Too many incorrect attempts. Please request a new code.' });
-    }
-
-    const hasCode = record.validCodes instanceof Set
-      ? record.validCodes.has(cleanOtp)
-      : Array.isArray(record.validCodes)
-        ? record.validCodes.includes(cleanOtp)
-        : false;
-
-    const isMatch = isRecentlyVerifiedSameCode || hasCode || String(record.otp) === cleanOtp;
-
-    if (!isMatch) {
-      record.attempts = (record.attempts || 0) + 1;
-      await persistOtpRecord(cleanEmail, record);
-      return res.status(400).json({ success: false, error: 'Invalid verification code. Please check and try again.' });
-    }
-
-    // Mark verified with 60s grace window for idempotent concurrent requests
-    record.verifiedOtp = cleanOtp;
-    record.verifiedAt = now;
-    await persistOtpRecord(cleanEmail, record);
 
     // Resolve or generate user profile in Supabase PostgreSQL
     const profile = await db.resolveUser(cleanEmail);
@@ -390,7 +167,7 @@ router.post('/verify-otp', async (req, res) => {
       name: name?.trim() || cleanEmail.split('@')[0],
       role: profile.role || (cleanEmail === 'sarangwalle@gmail.com' ? 'admin' : 'user'),
       plan: profile.plan || 'free',
-      daily_limit: profile.daily_limit || 5
+      daily_limit: profile.daily_limit || 100
     };
 
     return res.json({
@@ -433,7 +210,7 @@ router.get('/me', async (req, res) => {
         name: profile.name || (profile.email || decoded.email).split('@')[0],
         role: profile.role || 'user',
         plan: profile.plan || 'free',
-        daily_limit: profile.daily_limit || 5
+        daily_limit: profile.daily_limit || 100
       }
     });
   } catch (err) {

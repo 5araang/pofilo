@@ -312,17 +312,23 @@ func callCopilotLLM(messages []chatMsgPayload, serverKeys ServerAIKeys, maxToken
 		backend string
 		model   string
 	}
-	preferred := []copilotAttempt{
-		{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
-		{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
-		{backend: "openrouter", model: "openrouter/free"},
-		{backend: "gemini", model: "gemini-2.5-flash"},
-		{backend: "gemini", model: "gemini-2.5-flash-lite"},
-		{backend: "groq", model: "llama-3.3-70b-versatile"},
-		{backend: "groq", model: "llama-3.1-8b-instant"},
-		{backend: "openai", model: "gpt-4o-mini"},
-		{backend: "deepseek", model: "deepseek-chat"},
+	var preferred []copilotAttempt
+	for _, customModel := range serverKeys.OpenRouterModels {
+		preferred = append(preferred, copilotAttempt{backend: "openrouter", model: customModel})
 	}
+	preferred = append(preferred,
+		copilotAttempt{backend: "openrouter", model: "openrouter/free"},
+		copilotAttempt{backend: "openrouter", model: "meta-llama/llama-3.3-70b-instruct:free"},
+		copilotAttempt{backend: "openrouter", model: "google/gemma-3-27b-it:free"},
+		copilotAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+		copilotAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
+		copilotAttempt{backend: "gemini", model: "gemini-2.5-flash"},
+		copilotAttempt{backend: "gemini", model: "gemini-2.5-flash-lite"},
+		copilotAttempt{backend: "groq", model: "llama-3.3-70b-versatile"},
+		copilotAttempt{backend: "groq", model: "llama-3.1-8b-instant"},
+		copilotAttempt{backend: "openai", model: "gpt-4o-mini"},
+		copilotAttempt{backend: "deepseek", model: "deepseek-chat"},
+	)
 
 	var live []copilotAttempt
 	for _, a := range preferred {
@@ -500,6 +506,7 @@ func validateAndHealActions(actions []copilotRawAction, plan plannerOutput) ([]c
 
 func (m *Manager) RunAICopilot(rawUID, userMessage string, history []CopilotTurn, serverKeys ServerAIKeys) (CopilotResult, error) {
 	started := time.Now()
+	serverKeys = m.EffectiveServerKeys(serverKeys)
 	msg := clipText(strings.TrimSpace(userMessage), 2000)
 	if msg == "" {
 		return CopilotResult{}, fmt.Errorf("Please type what automation you want to create.")

@@ -23,6 +23,78 @@ type ServerAIKeys struct {
 	OpenAIKeys       []string
 	DeepSeekKeys     []string
 	OpenRouterKeys   []string
+	OpenRouterModels []string
+}
+
+type StoredKeyPool struct {
+	OpenRouterKeys   []string `json:"openrouterKeys,omitempty"`
+	OpenRouterModels []string `json:"openrouterModels,omitempty"`
+	GeminiKeys       []string `json:"geminiKeys,omitempty"`
+	GroqKeys         []string `json:"groqKeys,omitempty"`
+	OpenAIKeys       []string `json:"openaiKeys,omitempty"`
+	DeepSeekKeys     []string `json:"deepseekKeys,omitempty"`
+	UpdatedAt        string   `json:"updatedAt,omitempty"`
+}
+
+func mergeUniqueKeys(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, raw := range list {
+			k := strings.TrimSpace(raw)
+			if k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// EffectiveServerKeys merges .env keys with any runtime keys added via admin pool file (0600 on disk).
+func (m *Manager) EffectiveServerKeys(base ServerAIKeys) ServerAIKeys {
+	stored := readJSONFile(filepath.Join(m.RootDir, "_server_ai_keys.json"), StoredKeyPool{})
+	return ServerAIKeys{
+		DefaultProvider:  base.DefaultProvider,
+		PricePerReplyINR: base.PricePerReplyINR,
+		OpenRouterKeys:   mergeUniqueKeys(stored.OpenRouterKeys, base.OpenRouterKeys),
+		OpenRouterModels: mergeUniqueKeys(stored.OpenRouterModels, base.OpenRouterModels),
+		GeminiKeys:       mergeUniqueKeys(stored.GeminiKeys, base.GeminiKeys),
+		GroqKeys:         mergeUniqueKeys(stored.GroqKeys, base.GroqKeys),
+		OpenAIKeys:       mergeUniqueKeys(stored.OpenAIKeys, base.OpenAIKeys),
+		DeepSeekKeys:     mergeUniqueKeys(stored.DeepSeekKeys, base.DeepSeekKeys),
+	}
+}
+
+func (m *Manager) SaveRuntimeServerKeys(pool StoredKeyPool) error {
+	pool.OpenRouterKeys = mergeUniqueKeys(pool.OpenRouterKeys, nil)
+	pool.OpenRouterModels = mergeUniqueKeys(pool.OpenRouterModels, nil)
+	pool.GeminiKeys = mergeUniqueKeys(pool.GeminiKeys, nil)
+	pool.GroqKeys = mergeUniqueKeys(pool.GroqKeys, nil)
+	pool.OpenAIKeys = mergeUniqueKeys(pool.OpenAIKeys, nil)
+	pool.DeepSeekKeys = mergeUniqueKeys(pool.DeepSeekKeys, nil)
+	pool.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	return writeJSONAtomic(filepath.Join(m.RootDir, "_server_ai_keys.json"), pool)
+}
+
+func (m *Manager) SafeRuntimeKeyPoolSummary(base ServerAIKeys) map[string]any {
+	eff := m.EffectiveServerKeys(base)
+	maskList := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		for _, k := range list {
+			out = append(out, maskSecretKey(k))
+		}
+		return out
+	}
+	return map[string]any{
+		"openrouterCount":  len(eff.OpenRouterKeys),
+		"openrouterMasks":  maskList(eff.OpenRouterKeys),
+		"openrouterModels": eff.OpenRouterModels,
+		"geminiCount":      len(eff.GeminiKeys),
+		"groqCount":        len(eff.GroqKeys),
+		"openaiCount":      len(eff.OpenAIKeys),
+		"deepseekCount":    len(eff.DeepSeekKeys),
+	}
 }
 
 type poolState struct {
@@ -296,6 +368,7 @@ func (m *Manager) GetSafeAIConfig(rawUID string, serverKeys ServerAIKeys) (SafeA
 	if err != nil {
 		return SafeAIConfig{}, err
 	}
+	serverKeys = m.EffectiveServerKeys(serverKeys)
 	managed := serverKeys.ManagedList()
 	price := ModelPriceINR(cfg.Provider, serverKeys.EffectivePrice())
 	estCost := math.Round(float64(cfg.TotalManagedReplies)*price*100) / 100
@@ -669,7 +742,8 @@ func (m *Manager) GenerateAIReply(
 		}, nil
 	}
 
-	// MODE B: WHAPE MANAGED MULTI-KEY FAILOVER POOL (Whape Lite ₹0.10 | Whape Pro ₹0.25 | Whape Max ₹0.35)
+	// MODE B: WHAPE MANAGED MULTI-KEY FAILOVER POOL (OpenRouter FIRST across all tiers + automatic key rotation!)
+	serverKeys = m.EffectiveServerKeys(serverKeys)
 	selectedTier := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	switch selectedTier {
 	case "whape_max", "yc":
@@ -684,30 +758,39 @@ func (m *Manager) GenerateAIReply(
 		model   string
 	}
 	var attempts []poolAttempt
+	// 1. Honor any custom OPENROUTER_MODELS first
+	for _, customModel := range serverKeys.OpenRouterModels {
+		attempts = append(attempts, poolAttempt{backend: "openrouter", model: customModel})
+	}
+	// 2. Always prioritize OpenRouter across all tiers, cycling reliable fast/free models before backup providers
 	switch selectedTier {
 	case "whape_max":
-		attempts = []poolAttempt{
-			{backend: "groq", model: "llama-3.3-70b-versatile"},
-			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
-			{backend: "openrouter", model: "openrouter/free"},
-			{backend: "gemini", model: "gemini-2.5-flash"},
-			{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
-		}
+		attempts = append(attempts,
+			poolAttempt{backend: "openrouter", model: "openrouter/free"},
+			poolAttempt{backend: "openrouter", model: "meta-llama/llama-3.3-70b-instruct:free"},
+			poolAttempt{backend: "openrouter", model: "google/gemma-3-27b-it:free"},
+			poolAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			poolAttempt{backend: "groq", model: "llama-3.3-70b-versatile"},
+			poolAttempt{backend: "gemini", model: "gemini-2.5-flash"},
+		)
 	case "whape_pro":
-		attempts = []poolAttempt{
-			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
-			{backend: "openrouter", model: "openrouter/free"},
-			{backend: "gemini", model: "gemini-2.5-flash"},
-			{backend: "groq", model: "llama-3.3-70b-versatile"},
-		}
+		attempts = append(attempts,
+			poolAttempt{backend: "openrouter", model: "openrouter/free"},
+			poolAttempt{backend: "openrouter", model: "meta-llama/llama-3.3-70b-instruct:free"},
+			poolAttempt{backend: "openrouter", model: "mistralai/mistral-small-3.1-24b-instruct:free"},
+			poolAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			poolAttempt{backend: "gemini", model: "gemini-2.5-flash"},
+			poolAttempt{backend: "groq", model: "llama-3.3-70b-versatile"},
+		)
 	default:
-		attempts = []poolAttempt{
-			{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
-			{backend: "openrouter", model: "openrouter/free"},
-			{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
-			{backend: "gemini", model: "gemini-2.5-flash-lite"},
-			{backend: "groq", model: "llama-3.1-8b-instant"},
-		}
+		attempts = append(attempts,
+			poolAttempt{backend: "openrouter", model: "openrouter/free"},
+			poolAttempt{backend: "openrouter", model: "google/gemma-3-27b-it:free"},
+			poolAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free"},
+			poolAttempt{backend: "openrouter", model: "nvidia/nemotron-3.5-lightning:free"},
+			poolAttempt{backend: "gemini", model: "gemini-2.5-flash-lite"},
+			poolAttempt{backend: "groq", model: "llama-3.1-8b-instant"},
+		)
 	}
 
 	// Keep only attempts whose backend pool has keys configured in server .env

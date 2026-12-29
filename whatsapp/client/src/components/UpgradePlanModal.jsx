@@ -35,7 +35,7 @@ export function UpgradePlanModal({
   user
 }) {
   const [selectedPlan, setSelectedPlan] = useState(initialPlan === 'pro' ? 'pro' : 'basic');
-  const [basicPrice, setBasicPrice] = useState(100);
+  const [basicPrice, setBasicPrice] = useState(99);
   const [proPrice, setProPrice] = useState(299);
   const [cancelling, setCancelling] = useState(false);
   const [showConfirmCancel, setShowConfirmCancel] = useState(false);
@@ -338,12 +338,6 @@ export function UpgradePlanModal({
               </div>
 
               <ul className="space-y-3 text-sm text-[#1A1916]">
-                <li className="flex items-center justify-between">
-                  <span className="text-[#6B6860]">Shared Gateway</span>
-                  <span className="font-semibold">
-                    {selectedPlan === 'pro' ? '5,000 / day' : '1,000 / day'}
-                  </span>
-                </li>
                 <li className="flex items-center justify-between">
                   <span className="text-[#6B6860]">Own WhatsApp</span>
                   <span className="font-semibold text-[#0F9B4B]">

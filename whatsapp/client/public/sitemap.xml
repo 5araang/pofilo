@@ -61,6 +61,18 @@
     <priority>0.75</priority>
   </url>
   <url>
+    <loc>https://whape.5araang.in/privacy</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://whape.5araang.in/terms</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
     <loc>https://whape.5araang.in/signup</loc>
     <lastmod>2026-11-25</lastmod>
     <changefreq>monthly</changefreq>

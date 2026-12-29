@@ -79,6 +79,8 @@ type UserStats struct {
 }
 
 type QuotaResult struct {
+	UsageDate    string `json:"usageDate"`
+	ProfileID    string `json:"profileId"`
 	Allowed      bool   `json:"allowed"`
 	Plan         string `json:"plan"`
 	HasOwnDevice bool   `json:"hasOwnDevice"`
@@ -95,22 +97,14 @@ func HashKey(raw string) string {
 
 func CalculateUserLimit(plan string, hasOwn bool) (int, bool) {
 	p := strings.ToLower(strings.TrimSpace(plan))
-	if p == "pro" {
-		if hasOwn {
-			return 999999999, true
-		}
+	switch p {
+	case "pro":
+		return 999999999, true
+	case "basic", "starter_pro":
 		return 5000, false
+	default:
+		return 100, false
 	}
-	if p == "basic" || p == "starter_pro" {
-		if hasOwn {
-			return 5000, false
-		}
-		return 1000, false
-	}
-	if hasOwn {
-		return 1000, false
-	}
-	return 300, false
 }
 
 func ParseKeyMeta(rawName string) KeyMeta {
@@ -203,19 +197,23 @@ func (s *Service) ResolveUser(identifier string) (*Profile, error) {
 		query = "/rest/v1/profiles?id=eq." + url.QueryEscape(clean) + "&select=*"
 	}
 	data, _, status, err := s.rest("GET", query, nil, nil)
-	if err == nil && status == 200 {
-		var rows []Profile
-		if json.Unmarshal(data, &rows) == nil && len(rows) > 0 {
-			return &rows[0], nil
-		}
+	if err != nil || status != 200 {
+		return nil, errors.New("Profile service unavailable")
+	}
+	var profiles []Profile
+	if json.Unmarshal(data, &profiles) != nil {
+		return nil, errors.New("Invalid profile response")
+	}
+	if len(profiles) > 0 {
+		return &profiles[0], nil
 	}
 
 	// If email not found in profiles, create or recover from Supabase Auth Admin + upsert profile
 	if strings.Contains(clean, "@") {
 		email := strings.ToLower(clean)
-		role, plan, limit := "user", "free", 300
+		role, plan, limit := "user", "free", 100
 		if email == "sarangwalle@gmail.com" {
-			role, plan, limit = "admin", "pro", 5000
+			role, plan, limit = "admin", "pro", 999999999
 		}
 
 		var userID string
@@ -261,11 +259,8 @@ func (s *Service) ResolveUser(identifier string) (*Profile, error) {
 			}
 		}
 
-		// Final deterministic UUID fallback so verified OTP logins never fail on Auth Admin hiccups
 		if userID == "" {
-			h := sha256.Sum256([]byte("whape-user:" + email))
-			userID = fmt.Sprintf("%08x-%04x-4%03x-a%03x-%012x",
-				h[0:4], h[4:6], uint16(h[6])<<4|uint16(h[7]>>4), uint16(h[8])<<4|uint16(h[9]>>4), h[10:16])
+			return nil, errors.New("Could not resolve verified account")
 		}
 
 		prof := Profile{
@@ -276,7 +271,10 @@ func (s *Service) ResolveUser(identifier string) (*Profile, error) {
 			DailyLimit: limit,
 			UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 		}
-		_, _, _, _ = s.rest("POST", "/rest/v1/profiles", prof, map[string]string{"Prefer": "resolution=merge-duplicates"})
+		_, _, status, err := s.rest("POST", "/rest/v1/profiles", prof, map[string]string{"Prefer": "resolution=merge-duplicates"})
+		if err != nil || status >= 300 {
+			return nil, errors.New("Could not save verified profile")
+		}
 		return &prof, nil
 	}
 
@@ -327,9 +325,6 @@ func (s *Service) GetUserStats(userID string, hasOwnDevice bool) (*UserStats, er
 	}
 	today := time.Now().UTC().Format("2006-01-02")
 	limit, unlimited := CalculateUserLimit(prof.Plan, hasOwnDevice)
-	if prof.DailyLimit > limit && !unlimited {
-		limit = prof.DailyLimit
-	}
 
 	usedToday := 0
 	uData, _, uStatus, _ := s.rest("GET", "/rest/v1/daily_usage?user_id=eq."+url.QueryEscape(prof.ID)+"&usage_date=eq."+today+"&select=count", nil, nil)
@@ -362,7 +357,7 @@ func (s *Service) GetUserStats(userID string, hasOwnDevice bool) (*UserStats, er
 		rem = 999999999
 	}
 
-	mode := "shared"
+	mode := "disconnected"
 	rateSec := 4
 	if hasOwnDevice {
 		mode = "own"
@@ -387,45 +382,24 @@ func (s *Service) GetUserStats(userID string, hasOwnDevice bool) (*UserStats, er
 }
 
 func (s *Service) CheckAndIncrementQuota(userID string, hasOwnDevice bool) (*QuotaResult, error) {
-	stats, err := s.GetUserStats(userID, hasOwnDevice)
+	profile, err := s.ResolveUser(userID)
 	if err != nil {
 		return nil, err
 	}
-	if !stats.IsUnlimited && stats.UsedToday >= stats.Limit {
-		return &QuotaResult{
-			Allowed:      false,
-			Plan:         stats.Profile.Plan,
-			HasOwnDevice: hasOwnDevice,
-			Limit:        stats.Limit,
-			Used:         stats.UsedToday,
-			Remaining:    0,
-			Error:        fmt.Sprintf("Daily limit of %d messages reached.", stats.Limit),
-		}, nil
+	data, _, status, err := s.rest("POST", "/rest/v1/rpc/check_and_increment_quota", map[string]string{"p_user_id": profile.ID}, nil)
+	var result QuotaResult
+	if err != nil || status != 200 || json.Unmarshal(data, &result) != nil {
+		return nil, errors.New("Daily quota unavailable")
 	}
-	today := time.Now().UTC().Format("2006-01-02")
-	newCount := stats.UsedToday + 1
-	_, _, _, _ = s.rest("POST", "/rest/v1/daily_usage", map[string]any{
-		"user_id":    stats.Profile.ID,
-		"usage_date": today,
-		"count":      newCount,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	}, map[string]string{"Prefer": "resolution=merge-duplicates"})
+	return &result, nil
+}
 
-	rem := stats.Limit - newCount
-	if rem < 0 {
-		rem = 0
+func (s *Service) ReleaseQuota(q *QuotaResult) error {
+	_, _, status, err := s.rest("POST", "/rest/v1/rpc/release_message_quota", map[string]string{"p_user_id": q.ProfileID, "p_day": q.UsageDate}, nil)
+	if err != nil || status >= 300 {
+		return errors.New("could not release message quota")
 	}
-	if stats.IsUnlimited {
-		rem = 999999999
-	}
-	return &QuotaResult{
-		Allowed:      true,
-		Plan:         stats.Profile.Plan,
-		HasOwnDevice: hasOwnDevice,
-		Limit:        stats.Limit,
-		Used:         newCount,
-		Remaining:    rem,
-	}, nil
+	return nil
 }
 
 func (s *Service) LogMessage(userID, recipient, preview, status, messageID, errMsg string) {
@@ -433,13 +407,10 @@ func (s *Service) LogMessage(userID, recipient, preview, status, messageID, errM
 	if err != nil {
 		return
 	}
-	if len(preview) > 120 {
-		preview = preview[:120]
-	}
 	_, _, _, _ = s.rest("POST", "/rest/v1/message_logs", map[string]any{
 		"user_id":         prof.ID,
 		"recipient":       recipient,
-		"message_preview": preview,
+		"message_preview": "[Message content hidden]",
 		"status":          status,
 		"message_id":      messageID,
 		"error":           errMsg,
@@ -555,6 +526,43 @@ func (s *Service) RevokeApiKey(userID, keyID string) error {
 	return err
 }
 
+func (s *Service) UpdateApiKey(userID, keyID, name, origins string) error {
+	prof, err := s.ResolveUser(userID)
+	if err != nil {
+		return err
+	}
+	// Load existing key scoped strictly to prof.ID (prevents IDOR)
+	path := "/rest/v1/api_keys?id=eq." + url.QueryEscape(keyID) + "&user_id=eq." + url.QueryEscape(prof.ID) + "&select=id,name"
+	data, _, status, err := s.rest("GET", path, nil, nil)
+	if err != nil || status != 200 {
+		return errors.New("API key not found")
+	}
+	var rows []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &rows) != nil || len(rows) == 0 {
+		return errors.New("API key not found")
+	}
+	existing := ParseKeyMeta(rows[0].Name)
+	nextName := strings.TrimSpace(name)
+	if nextName == "" {
+		nextName = existing.Name
+	}
+	nextOrigins := strings.TrimSpace(origins)
+	if nextOrigins == "" {
+		nextOrigins = existing.AllowedOrigins
+	}
+	encoded := EncodeKeyMeta(nextName, nextOrigins, "")
+	_, _, patchStatus, patchErr := s.rest("PATCH", "/rest/v1/api_keys?id=eq."+url.QueryEscape(keyID)+"&user_id=eq."+url.QueryEscape(prof.ID), map[string]any{
+		"name": encoded,
+	}, nil)
+	if patchErr != nil || patchStatus >= 300 {
+		return errors.New("Could not update API key")
+	}
+	return nil
+}
+
 func (s *Service) UpgradeUserPlan(userID, plan string, hasOwn bool) (*Profile, error) {
 	prof, err := s.ResolveUser(userID)
 	if err != nil {
@@ -565,13 +573,16 @@ func (s *Service) UpgradeUserPlan(userID, plan string, hasOwn bool) (*Profile, e
 		target = "basic"
 	}
 	limit, _ := CalculateUserLimit(target, hasOwn)
-	_, _, _, err = s.rest("PATCH", "/rest/v1/profiles?id=eq."+url.QueryEscape(prof.ID), map[string]any{
+	_, _, status, err := s.rest("PATCH", "/rest/v1/profiles?id=eq."+url.QueryEscape(prof.ID), map[string]any{
 		"plan":        target,
 		"daily_limit": limit,
 		"updated_at":  time.Now().UTC().Format(time.RFC3339),
 	}, nil)
 	if err != nil {
 		return nil, err
+	}
+	if status >= 300 {
+		return nil, errors.New("Could not update plan")
 	}
 	prof.Plan = target
 	prof.DailyLimit = limit

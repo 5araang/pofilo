@@ -131,13 +131,14 @@ export default function ConnectorsView({ workspace, showToast }) {
       if (g === 'connected') {
         setSheetSuccess('Google account connected! Click "Create Organized Google Sheet" below to generate your tracker.');
         if (showToast) showToast('Google account connected!');
+        loadConnectors();
         window.history.replaceState({}, '', window.location.pathname);
       } else if (g === 'error') {
         setSheetError('Google sign-in was cancelled or failed. Please try again.');
         window.history.replaceState({}, '', window.location.pathname);
       }
     } catch { }
-  }, [showToast]);
+  }, [loadConnectors, showToast]);
 
   const handleContinueWithGoogle = async () => {
     setConnectingGoogle(true);

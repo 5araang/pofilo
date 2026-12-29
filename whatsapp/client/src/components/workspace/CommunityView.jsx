@@ -59,10 +59,14 @@ export default function CommunityView({
     e.preventDefault();
     const text = (updateDrafts[comm.id] || '').trim();
     if (!text) return;
-    const nextWs = await postCommunityUpdate(userId, workspace, comm, text);
-    setWorkspace(nextWs);
-    setUpdateDrafts((prev) => ({ ...prev, [comm.id]: '' }));
-    if (showToast) showToast('New arrival update shared');
+    try {
+      const nextWs = await postCommunityUpdate(userId, workspace, comm, text);
+      setWorkspace(nextWs);
+      setUpdateDrafts((prev) => ({ ...prev, [comm.id]: '' }));
+      if (showToast) showToast('New arrival update shared');
+    } catch (error) {
+      showToast?.(error.message);
+    }
   };
 
   const handleDelete = async (id) => {

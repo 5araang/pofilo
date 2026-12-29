@@ -18,7 +18,7 @@ const ENDPOINTS = [
     method: 'POST',
     path: '/api/v1/send',
     title: 'Send Message',
-    desc: 'Send a direct WhatsApp text message to any phone number. Routes exclusively via your own WhatsApp if linked, or via the Shared Admin Pool.',
+    desc: 'Send a direct WhatsApp text message to any phone number. Requires your connected WhatsApp account.',
     params: [
       { field: 'phone', type: 'string', req: 'Yes', desc: 'Recipient number with country code (e.g. +919876543210).' },
       { field: 'message', type: 'string', req: 'Yes', desc: 'Message body text (supports anti-ban codes like -847291-).' },

@@ -95,26 +95,43 @@ type BusinessProfile struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
+type FlowPosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type FlowEdge struct {
+	ID           string `json:"id"`
+	Source       string `json:"source"`
+	SourceHandle string `json:"sourceHandle,omitempty"`
+	Target       string `json:"target"`
+	TargetHandle string `json:"targetHandle,omitempty"`
+}
+
 type FlowStep struct {
 	ID     string         `json:"id"`
-	Type   string         `json:"type"` // "reply" | "booking" | "question" | "product" | "delay" | "condition" | "tag" | "notify_team" | "payment"
+	Type   string         `json:"type"` // "reply" | "list_menu" | "ai_reply" | "booking" | "question" | "product" | "delay" | "condition" | "tag" | "notify_team" | "payment"
 	Title  string         `json:"title"`
+	Pos    *FlowPosition  `json:"pos,omitempty"`
 	Config map[string]any `json:"config,omitempty"`
 }
 
 type Automation struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	TriggerType     string     `json:"triggerType"` // "keyword" | "welcome" | "product" | "away"
-	Keywords        []string   `json:"keywords"`
-	MatchMode       string     `json:"matchMode"` // "contains" | "exact"
-	ReplyText       string     `json:"replyText"`
-	ProductID       string     `json:"productId,omitempty"`
-	Steps           []FlowStep `json:"steps,omitempty"`
-	Enabled         bool       `json:"enabled"`
-	HitCount        int        `json:"hitCount"`
-	LastTriggeredAt string     `json:"lastTriggeredAt,omitempty"`
-	CreatedAt       string     `json:"createdAt"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Description     string        `json:"description,omitempty"`
+	TriggerType     string        `json:"triggerType"` // "keyword" | "welcome" | "any" | "product" | "away"
+	Keywords        []string      `json:"keywords"`
+	MatchMode       string        `json:"matchMode"` // "contains" | "exact"
+	ReplyText       string        `json:"replyText"`
+	ProductID       string        `json:"productId,omitempty"`
+	Steps           []FlowStep    `json:"steps,omitempty"`
+	Edges           []FlowEdge    `json:"edges,omitempty"`
+	TriggerPos      *FlowPosition `json:"triggerPos,omitempty"`
+	Enabled         bool          `json:"enabled"`
+	HitCount        int           `json:"hitCount"`
+	LastTriggeredAt string        `json:"lastTriggeredAt,omitempty"`
+	CreatedAt       string        `json:"createdAt"`
 }
 
 type Product struct {
@@ -379,8 +396,9 @@ func (m *Manager) SaveAutomation(rawUID string, a Automation) (Automation, error
 		return a, fmt.Errorf("maximum of %d automations reached", MaxAutomations)
 	}
 	a.Name = clipText(a.Name, 100)
+	a.Description = clipText(a.Description, 600)
 	a.ReplyText = clipText(a.ReplyText, MaxMessageLength)
-	if a.TriggerType != "welcome" && a.TriggerType != "keyword" && a.TriggerType != "product" && a.TriggerType != "away" {
+	if a.TriggerType != "welcome" && a.TriggerType != "keyword" && a.TriggerType != "any" && a.TriggerType != "product" && a.TriggerType != "away" {
 		a.TriggerType = "keyword"
 	}
 	if a.MatchMode != "exact" {
@@ -395,8 +413,11 @@ func (m *Manager) SaveAutomation(rawUID string, a Automation) (Automation, error
 			cleanedKW = append(cleanedKW, t)
 		}
 	}
-	if len(a.Steps) > 15 {
-		a.Steps = a.Steps[:15]
+	if len(a.Steps) > 40 {
+		a.Steps = a.Steps[:40]
+	}
+	if len(a.Edges) > 80 {
+		a.Edges = a.Edges[:80]
 	}
 	a.Keywords = cleanedKW
 

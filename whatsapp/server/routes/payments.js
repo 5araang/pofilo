@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
+const BASIC_PRICE_INR = 99;
+const PRO_PRICE_INR = 299;
 const db = require('../db');
 let Razorpay;
 try {
@@ -61,8 +63,8 @@ function resolveUserId(req) {
 router.get('/config', (req, res) => {
     const upiId = process.env.MERCHANT_UPI_ID || '7034624263@ptsbi';
     const merchantName = process.env.MERCHANT_NAME || 'Whape';
-    const basicPrice = parseFloat(process.env.BASIC_TIER_PRICE_INR || '100');
-    const proPrice = parseFloat(process.env.PRO_TIER_PRICE_INR || '299');
+    const basicPrice = BASIC_PRICE_INR;
+    const proPrice = PRO_PRICE_INR;
     res.json({
         success: true,
         upiId,
@@ -83,7 +85,7 @@ router.post('/create-intent', async (req, res) => {
         if (!userId) {
             return res.status(401).json({ success: false, error: 'Unauthorized: User authentication required.' });
         }
-        const amount = parseFloat(process.env.PRO_TIER_PRICE_INR || '100');
+        const amount = PRO_PRICE_INR;
         const upiId = process.env.MERCHANT_UPI_ID || '7034624263@ptsbi';
         const merchantName = process.env.MERCHANT_NAME || 'Whape';
 
@@ -133,7 +135,9 @@ router.post('/create-intent', async (req, res) => {
 router.get('/status/:orderId', async (req, res) => {
     const { orderId } = req.params;
     const order = pendingOrders.get(orderId);
-    const userId = order ? order.userId : resolveUserId(req);
+    const userId = resolveUserId(req);
+    if (!userId) return res.status(401).json({ error: 'Sign in required' });
+    if (!order || order.userId !== userId) return res.status(404).json({ error: 'Order not found' });
 
     // Check live profile in Supabase cloud PostgreSQL
     try {
@@ -206,8 +210,8 @@ async function getOrCreatePlan(rzp, amountInInr, planTier = 'basic') {
     }
     const planLabel = planTier === 'pro' ? 'Pro Monthly AutoPay' : 'Basic Monthly AutoPay';
     const planDesc = planTier === 'pro'
-        ? '5,000/day Shared or Unlimited Own WhatsApp'
-        : '1,000/day Shared or 5,000/day Own WhatsApp';
+        ? 'Unlimited messages with your WhatsApp'
+        : '5,000 messages/day with your WhatsApp';
     const plan = await rzp.plans.create({
         period: 'monthly',
         interval: 1,
@@ -227,8 +231,8 @@ async function getOrCreatePlan(rzp, amountInInr, planTier = 'basic') {
  * Returns active Razorpay Key ID and active plan amounts
  */
 router.get('/razorpay/config', (req, res) => {
-    const basicPrice = parseFloat(process.env.BASIC_TIER_PRICE_INR || '100');
-    const proPrice = parseFloat(process.env.PRO_TIER_PRICE_INR || '299');
+    const basicPrice = BASIC_PRICE_INR;
+    const proPrice = PRO_PRICE_INR;
     res.json({
         success: true,
         keyId: process.env.RAZORPAY_KEY_ID || '',
@@ -253,9 +257,9 @@ router.post('/razorpay/create-subscription', async (req, res) => {
         }
         const planTier = req.body.plan === 'pro' ? 'pro' : 'basic';
         const defaultAmt = planTier === 'pro'
-            ? parseFloat(process.env.PRO_TIER_PRICE_INR || '299')
-            : parseFloat(process.env.BASIC_TIER_PRICE_INR || '100');
-        const amountInInr = parseFloat(req.body.amount || defaultAmt);
+            ? PRO_PRICE_INR
+            : BASIC_PRICE_INR;
+        const amountInInr = defaultAmt;
         const rzp = getRazorpay();
         if (!rzp) {
             return res.status(400).json({
@@ -320,15 +324,22 @@ router.post('/razorpay/verify-subscription', async (req, res) => {
         const generatedSignature = hmac.digest('hex');
 
         if (generatedSignature !== razorpay_signature) {
-            console.error('[AUTOPAY SIGNATURE MISMATCH]', { generated: generatedSignature, received: razorpay_signature });
+            
             return res.status(400).json({ success: false, error: 'Invalid subscription signature' });
         }
 
-        const planTier = req.body.plan === 'pro' ? 'pro' : 'basic';
+        const rzp = getRazorpay();
+        const subscription = await rzp.subscriptions.fetch(razorpay_subscription_id);
+        if (!['active', 'authenticated'].includes(subscription.status) || subscription.notes?.userId !== userId) return res.status(403).json({ error: 'Subscription owner mismatch' });
+        const planTier = subscription.notes.plan === 'pro' ? 'pro' : 'basic';
         const paidAmount = planTier === 'pro'
-            ? parseFloat(process.env.PRO_TIER_PRICE_INR || '299')
-            : parseFloat(process.env.BASIC_TIER_PRICE_INR || '100');
+            ? PRO_PRICE_INR
+            : BASIC_PRICE_INR;
 
+        const paidPlan = await rzp.plans.fetch(subscription.plan_id);
+        if (paidPlan.item?.currency !== 'INR' || Number(paidPlan.item.amount) !== Math.round(paidAmount * 100)) {
+            return res.status(400).json({ error: 'Subscription price mismatch' });
+        }
         console.log(`[AUTOPAY VERIFIED SUCCESS] paymentId=${razorpay_payment_id} subId=${razorpay_subscription_id} plan=${planTier} user=${userId}`);
 
         // Upgrade in Database
@@ -379,14 +390,16 @@ router.post('/razorpay/cancel-subscription', async (req, res) => {
 
         if (rzp && subscriptionId) {
             try {
+                const sub = await rzp.subscriptions.fetch(subscriptionId);
+                if (sub.notes?.userId !== userId) return res.status(403).json({ error: 'Subscription owner mismatch' });
                 await rzp.subscriptions.cancel(subscriptionId, false);
                 console.log(`[AUTOPAY CANCELLED] subId=${subscriptionId}`);
             } catch (e) {
-                console.warn('[AUTOPAY CANCEL WARNING]:', e.message);
+                return res.status(502).json({ error: 'Cancellation could not be confirmed' });
             }
         }
 
-        await db.setUserPlan(userId, 'free');
+        await db.cancelUserPlan(userId);
         res.json({ success: true, message: 'AutoPay cancelled. Switched to Free tier.' });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -403,7 +416,7 @@ router.post('/razorpay/create-order', async (req, res) => {
         if (!userId) {
             return res.status(401).json({ success: false, error: 'Unauthorized: User authentication required.' });
         }
-        const amountInInr = parseFloat(req.body.amount || process.env.PRO_TIER_PRICE_INR || '100');
+        const amountInInr = PRO_PRICE_INR;
         const amountInPaise = Math.round(amountInInr * 100);
 
         const rzp = getRazorpay();
@@ -471,10 +484,14 @@ router.post('/razorpay/verify', async (req, res) => {
         const generatedSignature = hmac.digest('hex');
 
         if (generatedSignature !== razorpay_signature) {
-            console.error('[RAZORPAY SIGNATURE MISMATCH]', { generated: generatedSignature, received: razorpay_signature });
+            
             return res.status(400).json({ success: false, error: 'Invalid payment signature' });
         }
 
+        const order = await getRazorpay().orders.fetch(razorpay_order_id);
+        if (order.notes?.userId !== userId || order.currency !== 'INR' || order.amount_paid < PRO_PRICE_INR * 100) {
+            return res.status(400).json({ error: 'Order is ineligible for this upgrade' });
+        }
         console.log(`[RAZORPAY PAYMENT VERIFIED] paymentId=${razorpay_payment_id} user=${userId}`);
 
         // Upgrade in database
@@ -498,12 +515,13 @@ router.post('/razorpay/verify', async (req, res) => {
  */
 router.post('/razorpay/webhook', async (req, res) => {
     try {
-        const secret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+        const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
         const signature = req.headers['x-razorpay-signature'];
 
-        if (secret && signature) {
+        if (!secret || !signature) return res.status(401).send('Missing webhook signature');
+        {
             const hmac = crypto.createHmac('sha256', secret);
-            hmac.update(JSON.stringify(req.body));
+            hmac.update(req.rawBody);
             const digest = hmac.digest('hex');
             if (digest !== signature) {
                 return res.status(400).send('Invalid webhook signature');
@@ -513,7 +531,8 @@ router.post('/razorpay/webhook', async (req, res) => {
         const event = req.body.event;
         if (event === 'payment.captured' || event === 'order.paid') {
             const payment = req.body.payload.payment.entity;
-            const userId = payment.notes?.userId || payment.email;
+            if (payment.currency !== 'INR' || payment.amount < PRO_PRICE_INR * 100) return res.json({ status: 'ok' });
+            const userId = payment.notes?.userId;
             if (userId) {
                 await db.upgradeUserPlan(userId, 'pro');
                 console.log(`[RAZORPAY WEBHOOK CAPTURED] User ${userId} upgraded to Starter Pro`);

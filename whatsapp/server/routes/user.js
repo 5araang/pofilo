@@ -74,8 +74,11 @@ router.get('/profile', async (req, res) => {
 router.get('/stats', async (req, res) => {
     try {
         const userId = resolveUserId(req);
-        const stats = await db.getUserStats(userId);
-        res.json({ success: true, ...stats });
+        const [stats, device] = await Promise.all([db.getUserStats(userId), whatsAppService.getStatus(userId)]);
+        const mode = device.ready ? 'own' : 'disconnected';
+        res.json({ success: true, ...stats, hasOwnDevice: device.ready, deviceMode: mode,
+            profile: { ...stats.profile, has_own_device: device.ready, device_mode: mode, connected_phone: device.phone }
+        });
     } catch (err) {
         res.status(500).json({ success: false, error: err.message });
     }
@@ -209,7 +212,7 @@ router.get('/device/qr', async (req, res) => {
 router.post(['/device/refresh-qr', '/device/reset'], async (req, res) => {
     try {
         const userId = resolveUserId(req);
-        await db.setUserDevice(userId, { hasOwnDevice: false, phone: null, mode: 'shared' }).catch(() => { });
+        await db.setUserDevice(userId, { hasOwnDevice: false, phone: null, mode: 'disconnected' }).catch(() => { });
         const result = await whatsAppService.refreshUserQr(userId);
         res.json({
             success: true,
@@ -230,11 +233,11 @@ router.post('/device/disconnect', async (req, res) => {
     try {
         const userId = resolveUserId(req);
         await whatsAppService.disconnectUser(userId);
-        await db.setUserDevice(userId, { hasOwnDevice: false, phone: null, mode: 'shared' });
+        await db.setUserDevice(userId, { hasOwnDevice: false, phone: null, mode: 'disconnected' });
         const stats = await db.getUserStats(userId);
         res.json({
             success: true,
-            message: 'Your personal WhatsApp has been disconnected. Switched back to Shared Gateway.',
+            message: 'Your personal WhatsApp has been disconnected.',
             stats
         });
     } catch (err) {
@@ -246,17 +249,8 @@ router.post('/device/disconnect', async (req, res) => {
  * POST /api/user/device/mode
  * Toggle between 'shared' and 'own'
  */
-router.post('/device/mode', async (req, res) => {
-    try {
-        const userId = resolveUserId(req);
-        const { mode } = req.body; // 'own' or 'shared'
-        const hasOwn = mode === 'own';
-        await db.setUserDevice(userId, { hasOwnDevice: hasOwn, mode });
-        const stats = await db.getUserStats(userId);
-        res.json({ success: true, mode, stats });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.post('/device/mode', (req, res) => {
+    res.status(410).json({ success: false, error: 'Link your WhatsApp in the workspace.' });
 });
 
 /**

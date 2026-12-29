@@ -101,12 +101,177 @@ async function tryApiJson(path, options = {}) {
   }
 }
 
+function graphBackupKey(userId, autoId) {
+  const u = String(userId || 'guest').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const a = String(autoId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `wh_n8n_graph_backup_v2_${u}_${a}`;
+}
+
+function saveGraphBackup(userId, auto) {
+  if (!auto?.id) return;
+  try {
+    const payload = {
+      triggerPos: auto.triggerPos || null,
+      edges: Array.isArray(auto.edges) ? auto.edges : null,
+      description: auto.description || '',
+      triggerType: auto.triggerType || 'keyword',
+      steps: Array.isArray(auto.steps) ? auto.steps : null,
+      savedAt: Date.now()
+    };
+    localStorage.setItem(graphBackupKey(userId, auto.id), JSON.stringify(payload));
+  } catch { }
+}
+
+function loadGraphBackup(userId, autoId) {
+  if (!autoId) return null;
+  try {
+    const raw = localStorage.getItem(graphBackupKey(userId, autoId));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearGraphBackup(userId, autoId) {
+  if (!autoId) return;
+  try {
+    localStorage.removeItem(graphBackupKey(userId, autoId));
+  } catch { }
+}
+
+// Mirror n8n graph layout (triggerPos, edges, step.pos, description) inside step.config
+// so even servers without top-level graph struct fields persist 100% of positions & wires verbatim.
+function embedGraphInPayload(item) {
+  const steps = Array.isArray(item.steps)
+    ? item.steps.map((s, idx) => {
+        const cfg = { ...(s.config || {}) };
+        if (s.pos && typeof s.pos.x === 'number' && typeof s.pos.y === 'number') {
+          cfg._pos = { x: s.pos.x, y: s.pos.y };
+        }
+        if (idx === 0) {
+          cfg._graph = {
+            triggerPos: item.triggerPos || { x: 64, y: 144 },
+            edges: Array.isArray(item.edges) ? item.edges : [],
+            description: item.description || '',
+            triggerType: item.triggerType || 'keyword'
+          };
+        } else {
+          delete cfg._graph;
+        }
+        return { ...s, config: cfg };
+      })
+    : [];
+
+  return {
+    ...item,
+    steps
+  };
+}
+
+export function hydrateAutomationGraph(userId, serverAuto, fallbackSource = null) {
+  if (!serverAuto) return serverAuto;
+  const backup = loadGraphBackup(userId, serverAuto.id);
+
+  // Locate embedded _graph metadata from any step's config
+  const rawSteps = Array.isArray(serverAuto.steps) ? serverAuto.steps : [];
+  let embeddedGraph = null;
+  for (const s of rawSteps) {
+    if (s?.config?._graph && typeof s.config._graph === 'object') {
+      embeddedGraph = s.config._graph;
+      break;
+    }
+  }
+
+  // If an older server truncated steps (e.g. >15), prefer the fuller local/sent steps list
+  let mergedSteps = rawSteps;
+  if (
+    Array.isArray(fallbackSource?.steps) &&
+    fallbackSource.steps.length > rawSteps.length
+  ) {
+    mergedSteps = fallbackSource.steps;
+  } else if (
+    Array.isArray(backup?.steps) &&
+    backup.steps.length > rawSteps.length &&
+    rawSteps.length === 15
+  ) {
+    mergedSteps = backup.steps;
+  }
+
+  const backupPosById = {};
+  (backup?.steps || []).forEach((s) => {
+    if (s?.id && s?.pos && typeof s.pos.x === 'number') {
+      backupPosById[s.id] = s.pos;
+    }
+  });
+  const fallbackPosById = {};
+  (fallbackSource?.steps || []).forEach((s) => {
+    if (s?.id && s?.pos && typeof s.pos.x === 'number') {
+      fallbackPosById[s.id] = s.pos;
+    }
+  });
+
+  const hydratedSteps = mergedSteps.map((s) => {
+    const pos =
+      (s?.pos && typeof s.pos.x === 'number' ? s.pos : null) ||
+      (s?.config?._pos && typeof s.config._pos.x === 'number' ? s.config._pos : null) ||
+      fallbackPosById[s?.id] ||
+      backupPosById[s?.id] ||
+      undefined;
+    return pos ? { ...s, pos } : s;
+  });
+
+  const triggerPos =
+    (serverAuto.triggerPos && typeof serverAuto.triggerPos.x === 'number' ? serverAuto.triggerPos : null) ||
+    (embeddedGraph?.triggerPos && typeof embeddedGraph.triggerPos.x === 'number' ? embeddedGraph.triggerPos : null) ||
+    (fallbackSource?.triggerPos && typeof fallbackSource.triggerPos.x === 'number' ? fallbackSource.triggerPos : null) ||
+    (backup?.triggerPos && typeof backup.triggerPos.x === 'number' ? backup.triggerPos : null) ||
+    undefined;
+
+  const edges =
+    (Array.isArray(serverAuto.edges) && serverAuto.edges.length > 0 ? serverAuto.edges : null) ||
+    (Array.isArray(embeddedGraph?.edges) ? embeddedGraph.edges : null) ||
+    (Array.isArray(fallbackSource?.edges) ? fallbackSource.edges : null) ||
+    (Array.isArray(backup?.edges) ? backup.edges : null) ||
+    undefined;
+
+  const description =
+    serverAuto.description ||
+    embeddedGraph?.description ||
+    fallbackSource?.description ||
+    backup?.description ||
+    '';
+
+  const triggerType =
+    embeddedGraph?.triggerType === 'any' || fallbackSource?.triggerType === 'any'
+      ? 'any'
+      : serverAuto.triggerType || embeddedGraph?.triggerType || 'keyword';
+
+  const hydrated = {
+    ...serverAuto,
+    triggerType,
+    description,
+    steps: hydratedSteps,
+    ...(triggerPos ? { triggerPos } : {}),
+    ...(edges !== undefined ? { edges } : {})
+  };
+
+  if (edges !== undefined || triggerPos) {
+    saveGraphBackup(userId, hydrated);
+  }
+  return hydrated;
+}
+
 export async function fetchWorkspaceOverview(userId) {
   const res = await tryApiJson('/api/workspace/overview');
   if (res.ok && res.data?.success && res.data?.workspace) {
+    const rawAutos = Array.isArray(res.data.workspace.automations)
+      ? res.data.workspace.automations
+      : [];
+    const hydratedAutos = rawAutos.map((a) => hydrateAutomationGraph(userId, a));
     const merged = {
       ...getDefaultWorkspace(),
       ...res.data.workspace,
+      automations: hydratedAutos,
       synced: true
     };
     saveLocalWorkspace(userId, merged);
@@ -126,7 +291,7 @@ export async function sendWorkspaceMessage({ userId, phone, message, name = '' }
   return {
     success: false,
     code: res.data?.code,
-    error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business first. Whape Shared WhatsApp supports API Key requests only.'
+    error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business first.'
   };
 }
 
@@ -145,18 +310,21 @@ export async function saveWorkspaceProfile(userId, currentWs, profile) {
 export async function upsertWorkspaceAutomation(userId, currentWs, item) {
   const isEdit = Boolean(item.id);
   const path = isEdit ? `/api/workspace/automations/${encodeURIComponent(item.id)}` : '/api/workspace/automations';
+  const payload = embedGraphInPayload(item);
   const res = await tryApiJson(path, {
     method: isEdit ? 'PUT' : 'POST',
-    body: JSON.stringify(item)
+    body: JSON.stringify(payload)
   });
-  const saved = res.ok && res.data?.automation
+  const rawSaved = res.ok && res.data?.automation
     ? res.data.automation
     : {
-      ...item,
+      ...payload,
       id: item.id || makeId('auto'),
       hitCount: item.hitCount || 0,
       createdAt: item.createdAt || new Date().toISOString()
     };
+  const saved = hydrateAutomationGraph(userId, rawSaved, item);
+  saveGraphBackup(userId, saved);
   const exists = currentWs.automations.some((a) => a.id === saved.id);
   const list = exists
     ? currentWs.automations.map((a) => (a.id === saved.id ? saved : a))
@@ -168,6 +336,7 @@ export async function upsertWorkspaceAutomation(userId, currentWs, item) {
 
 export async function deleteWorkspaceAutomation(userId, currentWs, id) {
   await tryApiJson(`/api/workspace/automations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  clearGraphBackup(userId, id);
   const nextWs = {
     ...currentWs,
     automations: currentWs.automations.filter((a) => a.id !== id)
@@ -283,7 +452,7 @@ export async function createWorkspaceBroadcast(userId, currentWs, payload) {
     method: 'POST',
     body: JSON.stringify(payload)
   });
-  if (!res.ok && !res.unsupported && !res.networkError) {
+  if ((payload.sendNow && !res.data?.broadcast) || (!res.ok && !res.unsupported && !res.networkError)) {
     return {
       ok: false,
       error: res.data?.error || 'Connect your Personal WhatsApp or WhatsApp Business to send broadcasts.',
@@ -390,20 +559,10 @@ export async function postCommunityUpdate(userId, currentWs, community, text) {
     method: 'POST',
     body: JSON.stringify({ text, groupJid: community.groupJid || '' })
   });
-  const updated = res.ok && res.data?.community
-    ? res.data.community
-    : {
-      ...community,
-      updates: [
-        {
-          id: makeId('upd'),
-          text: text.trim(),
-          sentAt: new Date().toISOString(),
-          reached: community.memberCount || 1
-        },
-        ...(community.updates || [])
-      ]
-    };
+  if (!res.ok || !res.data?.community) {
+    throw new Error(res.data?.error || 'Could not confirm the community update.');
+  }
+  const updated = res.data.community;
   const nextWs = {
     ...currentWs,
     communities: currentWs.communities.map((c) => (c.id === updated.id ? updated : c))
@@ -736,4 +895,47 @@ export async function clearWorkspaceAIMemory() {
     return { success: true, memory: res.data.memory };
   }
   return { success: false, memory: null };
+}
+
+// ---------------- META VERIFIED WHATSAPP CLOUD API ----------------
+
+export async function fetchMetaCloudConfig() {
+  const res = await tryApiJson('/api/workspace/meta-cloud');
+  if (res.ok && res.data?.success && res.data?.metaCloud) {
+    return { success: true, metaCloud: res.data.metaCloud };
+  }
+  return { success: false, error: res.data?.error || 'Could not load Meta Cloud API settings.' };
+}
+
+export async function connectMetaCloud(payload) {
+  const res = await tryApiJson('/api/workspace/meta-cloud/connect', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (res.ok && res.data?.success && res.data?.metaCloud) {
+    return { success: true, metaCloud: res.data.metaCloud };
+  }
+  return { success: false, error: res.data?.error || 'Could not verify Meta Cloud API credentials.' };
+}
+
+export async function disconnectMetaCloud() {
+  const res = await tryApiJson('/api/workspace/meta-cloud/disconnect', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+  if (res.ok && res.data?.success && res.data?.metaCloud) {
+    return { success: true, metaCloud: res.data.metaCloud };
+  }
+  return { success: false, error: res.data?.error || 'Could not disconnect Meta Cloud API.' };
+}
+
+export async function sendMetaCloudTest(payload) {
+  const res = await tryApiJson('/api/workspace/meta-cloud/test', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (res.ok && res.data?.success) {
+    return { success: true, messageId: res.data.messageId, recipient: res.data.recipient };
+  }
+  return { success: false, error: res.data?.error || 'Meta Cloud test send failed.' };
 }

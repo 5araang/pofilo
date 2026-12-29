@@ -1,5 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
+import {
+  fetchMetaCloudConfig,
+  connectMetaCloud,
+  disconnectMetaCloud,
+  sendMetaCloudTest
+} from '../lib/workspaceApi';
 import {
   Smartphone,
   QrCode,
@@ -8,17 +14,24 @@ import {
   LogOut,
   ArrowRight,
   Sparkles,
-  AlertCircle
+  AlertCircle,
+  ShieldCheck,
+  Copy,
+  Check,
+  Send,
+  Loader2,
+  KeyRound,
+  MousePointerClick,
+  ListOrdered,
+  Link2
 } from 'lucide-react';
 
-export default function DeviceConnectSection({ user, stats, onStatusChange }) {
-  const cacheKey = user?.id ? `wh_device_status_${user.id}` : (user?.email ? `wh_device_status_${user.email}` : 'wh_device_status');
-  const authHeaders = {
-    ...(user?.id ? { 'x-user-id': user.id } : {}),
-    ...(user?.email ? { 'x-user-email': user.email } : {})
-  };
+export default function DeviceConnectSection({ user, stats, onStatusChange, showToast }) {
+  const cacheKey = user?.id ? `wh_device_status_${user.id}` : 'wh_device_status';
 
-  // Instant recovery from sessionStorage on refresh
+  const [modeTab, setModeTab] = useState('qr'); // 'qr' | 'meta'
+
+  // ---- QR DIRECT SESSION STATE ----
   const [deviceStatus, setDeviceStatus] = useState(() => {
     try {
       const cached = sessionStorage.getItem(cacheKey);
@@ -27,64 +40,77 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
       return null;
     }
   });
-  const [loading, setLoading] = useState(() => {
-    try {
-      return !sessionStorage.getItem(cacheKey);
-    } catch {
-      return true;
-    }
-  });
   const [showQr, setShowQr] = useState(false);
   const [qrData, setQrData] = useState(null);
   const [loadingQr, setLoadingQr] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [qrError, setQrError] = useState(null);
+  const prevConnectedRef = useRef(Boolean(deviceStatus?.ready && deviceStatus?.phone));
 
-  // Poll device connection status
+  // ---- META VERIFIED CLOUD API STATE ----
+  const [metaCfg, setMetaCfg] = useState(null);
+  const [loadingMeta, setLoadingMeta] = useState(true);
+  const [phoneNumberId, setPhoneNumberId] = useState('');
+  const [wabaId, setWabaId] = useState('');
+  const [accessToken, setAccessToken] = useState('');
+  const [appSecret, setAppSecret] = useState('');
+  const [connectingMeta, setConnectingMeta] = useState(false);
+  const [disconnectingMeta, setDisconnectingMeta] = useState(false);
+  const [metaError, setMetaError] = useState(null);
+  const [metaSuccess, setMetaSuccess] = useState(null);
+  const [copiedField, setCopiedField] = useState('');
+
+  // Meta Interactive Test Sender
+  const [testTo, setTestTo] = useState('');
+  const [testMsg, setTestMsg] = useState('Hi! Tap a button below to test your Meta Verified WhatsApp Cloud API:');
+  const [testMode, setTestMode] = useState('buttons'); // 'buttons' | 'text'
+  const [sendingTest, setSendingTest] = useState(false);
+  const [testFeedback, setTestFeedback] = useState(null);
+
   const fetchDeviceStatus = async () => {
     if (!user?.id && !user?.email) return;
     try {
-      const res = await api('/api/user/device/status', {
-        headers: authHeaders
-      });
+      const res = await api('/api/user/device/status');
       const data = await res.json();
       if (data.success) {
         setDeviceStatus(data);
         try {
-          sessionStorage.setItem(cacheKey, JSON.stringify(data));
-        } catch { /* silent */ }
-
-        // If ready, close QR view and trigger callback
-        if (data.ready && data.phone) {
+          sessionStorage.setItem(cacheKey, JSON.stringify({ ready: data.ready, phone: data.phone }));
+        } catch { }
+        const nowReady = Boolean(data.ready && data.phone);
+        if (nowReady && !prevConnectedRef.current) {
+          prevConnectedRef.current = true;
           setShowQr(false);
           if (onStatusChange) onStatusChange();
+        } else if (!nowReady && prevConnectedRef.current) {
+          prevConnectedRef.current = false;
         }
       }
-    } catch {
-      /* silent */
-    } finally {
-      setLoading(false);
-    }
+    } catch { }
   };
 
+  // Load initial QR status + Meta Cloud status ONCE on mount (NO constant background polling!)
   useEffect(() => {
-    if (!user?.id && !user?.email) {
-      setLoading(false);
-      return;
-    }
+    if (!user?.id && !user?.email) return;
     fetchDeviceStatus();
-    const interval = setInterval(fetchDeviceStatus, 3000);
-    return () => clearInterval(interval);
-  }, [user]);
+    fetchMetaCloudConfig().then((res) => {
+      if (res.success && res.metaCloud) {
+        setMetaCfg(res.metaCloud);
+        if (res.metaCloud.phoneNumberId) setPhoneNumberId(res.metaCloud.phoneNumberId);
+        if (res.metaCloud.wabaId) setWabaId(res.metaCloud.wabaId);
+        if (res.metaCloud.connected) setModeTab('meta');
+      }
+      setLoadingMeta(false);
+    });
+  }, [user?.id]);
 
-  // Fetch live WhatsApp QR Code
+  // Only poll QR & device status WHILE actively showing the QR scanner!
   const fetchQrCode = async () => {
     setLoadingQr(true);
     setQrError(null);
     try {
-      const res = await api('/api/user/device/qr', {
-        headers: authHeaders
-      });
+      const res = await api('/api/user/device/qr');
       const data = await res.json();
       if (data.success && data.qr) {
         setQrData(data.qr);
@@ -94,34 +120,28 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
       } else {
         setQrError('QR code is generating. Retrying in a moment...');
       }
-    } catch (err) {
+    } catch {
       setQrError('Could not connect to gateway server.');
     } finally {
       setLoadingQr(false);
     }
   };
 
-  // When user clicks the one button to show QR, fetch it immediately and poll
   useEffect(() => {
-    let qrInterval;
-    if (showQr) {
+    if (!showQr) return;
+    fetchQrCode();
+    const timer = setInterval(() => {
+      fetchDeviceStatus();
       fetchQrCode();
-      qrInterval = setInterval(fetchQrCode, 4000);
-    }
-    return () => {
-      if (qrInterval) clearInterval(qrInterval);
-    };
+    }, 4500);
+    return () => clearInterval(timer);
   }, [showQr]);
 
-  // Force regenerate QR code
   const handleRefreshQr = async () => {
     setLoadingQr(true);
     setQrError(null);
     try {
-      const res = await api('/api/user/device/refresh-qr', {
-        method: 'POST',
-        headers: authHeaders
-      });
+      const res = await api('/api/user/device/refresh-qr', { method: 'POST' });
       const data = await res.json();
       if (data.success && data.qr) {
         setQrData(data.qr);
@@ -136,24 +156,19 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
     }
   };
 
-  // Hard Wipe Session & Generate Fresh QR Code
-  const [resetting, setResetting] = useState(false);
   const handleResetSession = async () => {
     setResetting(true);
     setLoadingQr(true);
     setQrData(null);
     setQrError('Wiping session on server and generating fresh QR...');
     try {
-      const res = await api('/api/user/device/reset', {
-        method: 'POST',
-        headers: authHeaders
-      });
+      const res = await api('/api/user/device/reset', { method: 'POST' });
       const data = await res.json();
       if (data.success && data.qr) {
         setQrData(data.qr);
         setQrError(null);
       } else {
-        setQrError('Session wiped. Starting fresh socket, fetching new QR code...');
+        setQrError('Session wiped. Starting fresh socket...');
         setTimeout(fetchQrCode, 2000);
       }
     } catch (err) {
@@ -164,264 +179,593 @@ export default function DeviceConnectSection({ user, stats, onStatusChange }) {
     }
   };
 
-  // Disconnect device
-  const handleDisconnect = async () => {
-    if (!confirm('Disconnect your personal WhatsApp? Your daily limit will return to standard free tier.')) return;
+  const handleDisconnectQr = async () => {
+    if (!confirm('Disconnect your QR WhatsApp device?')) return;
     setDisconnecting(true);
     try {
-      const res = await api('/api/user/device/disconnect', {
-        method: 'POST',
-        headers: authHeaders
-      });
+      const res = await api('/api/user/device/disconnect', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setShowQr(false);
         setQrData(null);
+        prevConnectedRef.current = false;
         setDeviceStatus({ success: true, ready: false });
-        try {
-          sessionStorage.removeItem(cacheKey);
-        } catch { /* silent */ }
-        fetchDeviceStatus();
+        try { sessionStorage.removeItem(cacheKey); } catch { }
         if (onStatusChange) onStatusChange();
+        if (showToast) showToast('QR WhatsApp disconnected');
       }
     } finally {
       setDisconnecting(false);
     }
   };
 
+  const handleConnectMeta = async (e) => {
+    e.preventDefault();
+    setMetaError(null);
+    setMetaSuccess(null);
+    setConnectingMeta(true);
+    const res = await connectMetaCloud({
+      phoneNumberId: phoneNumberId.trim(),
+      wabaId: wabaId.trim(),
+      accessToken: accessToken.trim(),
+      appSecret: appSecret.trim()
+    });
+    setConnectingMeta(false);
+    if (res.success && res.metaCloud) {
+      setMetaCfg(res.metaCloud);
+      setAccessToken('');
+      setAppSecret('');
+      setMetaSuccess(`Meta Verified Cloud API connected (${res.metaCloud.verifiedName || res.metaCloud.displayPhone || 'Live'})!`);
+      if (onStatusChange) onStatusChange();
+      if (showToast) showToast('Meta Verified WhatsApp Cloud API connected');
+    } else {
+      setMetaError(res.error || 'Could not verify Meta Cloud API credentials.');
+    }
+  };
+
+  const handleDisconnectMeta = async () => {
+    if (!confirm('Disconnect Meta Verified WhatsApp Cloud API?')) return;
+    setDisconnectingMeta(true);
+    const res = await disconnectMetaCloud();
+    setDisconnectingMeta(false);
+    if (res.success && res.metaCloud) {
+      setMetaCfg(res.metaCloud);
+      setMetaSuccess(null);
+      if (onStatusChange) onStatusChange();
+      if (showToast) showToast('Meta Cloud API disconnected');
+    }
+  };
+
+  const handleSendMetaTest = async (e) => {
+    e.preventDefault();
+    if (!testTo.trim()) return;
+    setSendingTest(true);
+    setTestFeedback(null);
+    const payload =
+      testMode === 'buttons'
+        ? {
+            to: testTo.trim(),
+            type: 'buttons',
+            header: 'Whape Meta Cloud API',
+            text: testMsg.trim() || 'Tap any button below:',
+            footer: 'Powered by Official Meta Cloud API',
+            buttons: [
+              { id: '1', title: 'Option 1' },
+              { id: '2', title: 'Option 2' },
+              { id: '3', title: 'Talk to Team' }
+            ]
+          }
+        : {
+            to: testTo.trim(),
+            type: 'text',
+            text: testMsg.trim() || 'Hello from Meta Verified WhatsApp Cloud API!'
+          };
+    const res = await sendMetaCloudTest(payload);
+    setSendingTest(false);
+    if (res.success) {
+      setTestFeedback({ ok: true, text: `Delivered to ${res.recipient} (ID: ${res.messageId || 'ok'})` });
+    } else {
+      setTestFeedback({ ok: false, text: res.error || 'Send failed.' });
+    }
+  };
+
+  const copyText = (val, key) => {
+    if (!val) return;
+    navigator.clipboard.writeText(val);
+    setCopiedField(key);
+    setTimeout(() => setCopiedField(''), 1800);
+    if (showToast) showToast('Copied to clipboard');
+  };
+
   const plan = (stats?.profile?.plan || user?.plan || 'free').toLowerCase();
   const isPro = plan === 'pro';
   const isBasic = plan === 'basic' || plan === 'starter_pro';
-  const isOwnConnected = Boolean(
-    (deviceStatus?.ready && deviceStatus?.phone) ||
-    stats?.profile?.has_own_device
-  );
+  const isQrConnected = Boolean(deviceStatus?.ready && deviceStatus?.phone);
+  const isMetaConnected = Boolean(metaCfg?.connected);
   const connectedPhone = deviceStatus?.phone || stats?.profile?.connected_phone || 'Connected Phone';
-  const ownLimitText = isPro ? 'Unlimited' : (isBasic ? '5,000/day' : '1,000/day');
-  const sharedLimitText = isPro ? '5,000/day' : (isBasic ? '1,000/day' : '300/day');
+  const ownLimitText = isPro ? 'Unlimited' : isBasic ? '5,000/day' : '100/day';
 
   return (
-    <div className="border border-[#E5E5E5] rounded-xl p-6 sm:p-8 bg-white shadow-sm space-y-6">
-      {/* Top Header */}
-      <div className="border-b border-[#E5E5E5] pb-5">
-        <div className="flex items-center gap-2 mb-1">
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1916]">Personal &amp; Business WhatsApp</h2>
-        </div>
-        <p className="text-[13px] text-[#6B6860] leading-relaxed">
-          Whape Shared WhatsApp supports <strong className="text-[#1A1916]">API Key requests only</strong> ({sharedLimitText}).
-          Connect your <strong className="text-[#1A1916]">Personal WhatsApp or WhatsApp Business</strong> to unlock Automations, AI Assistant, CRM Chats, Broadcast, Team &amp; Community (with zero API quota deduction) plus <strong className="text-[#1A1916]">{ownLimitText} API Key quota</strong>.
-        </p>
-      </div>
-
-      {/* STATE 1: ALREADY LINKED PERSONAL WHATSAPP */}
-      {isOwnConnected ? (
-        <div className="p-5 rounded-xl bg-[#ECFBF3] border border-[#25D366]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-full bg-[#25D366] text-white flex items-center justify-center shrink-0 shadow-sm">
-              <Smartphone className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-semibold text-[#1A1916] text-sm">
-                  Your WhatsApp is Connected: {connectedPhone}
-                </span>
-                <span className="text-[10.5px] font-mono uppercase bg-[#25D366] text-white px-2 py-0.5 rounded font-bold">
-                  {ownLimitText} Active
-                </span>
-              </div>
-              <p className="text-xs text-[#0F9B4B] mt-0.5">
-                Automations, AI Assistant, CRM Chats, Broadcast, Team &amp; Community run directly on your Personal / Business WhatsApp without using your API Key quota.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={handleDisconnect}
-            disabled={disconnecting}
-            className="px-3.5 py-2 rounded-lg border border-[#E5E5E5] hover:border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-[#6B6860] hover:text-red-600 transition-colors flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
-          >
-            {disconnecting ? (
-              <>
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Disconnecting...</span>
-              </>
-            ) : (
-              <>
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Disconnect Device</span>
-              </>
-            )}
-          </button>
-        </div>
-      ) : showQr ? (
-        /* STATE 2: QR CODE SCANNER (Direct Linked Device) */
-        <div className="p-6 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E5E5E5] pb-4">
-            <div>
-              <h3 className="text-base font-semibold text-[#1A1916] flex items-center gap-2">
-                <QrCode className="w-4 h-4 text-[#1A1916]" />
-                <span>Scan WhatsApp QR Code</span>
-                <span className="text-[10px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded">
-                  Direct Session
-                </span>
-              </h3>
-              <p className="text-xs text-[#6B6860] mt-0.5">
-                Scan this QR code with WhatsApp on your phone to link your number and activate direct gateway delivery.
-              </p>
-            </div>
-
-            <button
-              onClick={() => setShowQr(false)}
-              className="text-xs text-[#8E8B82] hover:text-[#1A1916] transition-colors self-start sm:self-auto cursor-pointer"
-            >
-              {isPro ? '← Back to Pro Gateway' : '← Back to Shared Gateway'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-            {/* QR Code Container */}
-            <div className="md:col-span-5 flex flex-col items-center justify-center p-6 bg-white border border-[#E5E5E5] rounded-xl shadow-xs">
-              {loadingQr && !qrData ? (
-                <div className="w-56 h-56 flex flex-col items-center justify-center text-center gap-3">
-                  <RefreshCw className="w-8 h-8 text-[#1A1916] animate-spin" />
-                  <p className="text-xs text-[#6B6860] font-mono">Generating QR Code...</p>
-                </div>
-              ) : qrData ? (
-                <div className="space-y-3 flex flex-col items-center">
-                  <img
-                    src={qrData}
-                    alt="WhatsApp Web QR Code"
-                    className="w-56 h-56 object-contain rounded-lg border border-gray-100 shadow-2xs"
-                  />
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      Live QR Code
-                    </span>
-                    <button
-                      onClick={handleRefreshQr}
-                      disabled={loadingQr || resetting}
-                      title="Refresh QR"
-                      className="p-1 text-gray-400 hover:text-black rounded transition-colors cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${loadingQr ? 'animate-spin' : ''}`} />
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      onClick={handleRefreshQr}
-                      disabled={loadingQr || resetting}
-                      title="Refresh QR"
-                      className="text-[11px] font-mono text-[#6B6860] hover:text-[#1A1916] bg-[#F5F5F5] hover:bg-[#EAEAEA] border border-[#E5E5E5] px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer transition-colors"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loadingQr ? 'animate-spin' : ''}`} />
-                      <span>Refresh</span>
-                    </button>
-                    <button
-                      onClick={handleResetSession}
-                      disabled={resetting || loadingQr}
-                      title="Logout and delete current session"
-                      className="text-[11px] font-mono text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer transition-colors"
-                    >
-                      <LogOut className="w-3 h-3" />
-                      <span>Logout Session</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="w-56 min-h-[14rem] flex flex-col items-center justify-center text-center gap-2.5 p-3">
-                  <AlertCircle className="w-7 h-7 text-amber-500 shrink-0" />
-                  <p className="text-xs text-gray-700 font-medium">
-                    {qrError || 'Initializing connection...'}
-                  </p>
-                  
-                  <div className="flex flex-col gap-2 w-full pt-1">
-                    <button
-                      onClick={fetchQrCode}
-                      disabled={loadingQr || resetting}
-                      className="text-xs bg-[#1A1916] hover:bg-[#2C2B27] text-white px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loadingQr ? 'animate-spin' : ''}`} />
-                      <span>{loadingQr ? 'Connecting...' : 'Click to Retry'}</span>
-                    </button>
-                    
-                    <button
-                      onClick={handleResetSession}
-                      disabled={resetting || loadingQr}
-                      className="text-xs bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors flex items-center justify-center gap-1.5"
-                    >
-                      <LogOut className="w-3 h-3" />
-                      <span>{resetting ? 'Wiping...' : 'Logout & Reset Session'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Step-by-Step Instructions */}
-            <div className="md:col-span-7 space-y-4">
-              <div className="space-y-3">
-                <h4 className="text-xs font-mono uppercase tracking-wider text-[#1A1916]">
-                  How to link your WhatsApp:
-                </h4>
-                <ol className="text-xs text-[#6B6860] space-y-2.5 list-decimal list-inside leading-relaxed">
-                  <li>
-                    Open <strong>WhatsApp</strong> or <strong>WhatsApp Business</strong> on your mobile phone.
-                  </li>
-                  <li>
-                    Tap <strong>Menu</strong> (Android ⋮) or <strong>Settings</strong> (iPhone ⚙️) &gt; <strong>Linked Devices</strong>.
-                  </li>
-                  <li>
-                    Tap <strong>Link a Device</strong> and point your phone camera at the QR code on the left.
-                  </li>
-                </ol>
-              </div>
-
-              {/* Troubleshooting & Session Reset Alert */}
-              <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/60 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
-                  <AlertCircle className="w-4 h-4 text-amber-700" />
-                  <span>Stuck or Session Error?</span>
-                </div>
-                <p className="text-[11px] text-amber-800 leading-relaxed">
-                  If WhatsApp shows connection errors, click below to wipe the existing session on the server and generate a fresh clean QR code:
-                </p>
-                <button
-                  onClick={handleResetSession}
-                  disabled={resetting || loadingQr}
-                  className="bg-amber-800 hover:bg-amber-900 text-white text-xs px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 cursor-pointer transition-colors shadow-2xs"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{resetting ? 'Wiping Session...' : 'Logout & Generate New Session'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* STATE 3: SHARED GATEWAY (Default — API Key Only) */
-        <div className="p-5 rounded-xl bg-[#FAFAFA] border border-[#E5E5E5] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h4 className="text-sm font-semibold text-[#1A1916] flex items-center gap-2 flex-wrap">
-              <span>Whape Shared WhatsApp (API Key Only)</span>
-              <span className="text-[11px] font-mono text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded font-bold">
-                {sharedLimitText} API Quota ({isPro ? 'Pro' : isBasic ? 'Basic' : 'Free'})
-              </span>
-            </h4>
-            <p className="text-xs text-[#6B6860] leading-relaxed max-w-2xl">
-              Whape Shared WhatsApp only supports <strong className="text-[#1A1916]">API Key</strong> calls.
-              Link your <strong className="text-[#1A1916]">Personal WhatsApp or WhatsApp Business</strong> below to unlock Automations, CRM Chats, Broadcast, Team &amp; Community (no API quota used) and boost API Key quota to <strong className="text-[#1A1916]">{ownLimitText}</strong>.
+    <div className="space-y-5">
+      {/* Dual Mode Switcher Header */}
+      <div className="rounded-2xl bg-white border border-[#EAE8E1] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold tracking-tight text-[#171614]">
+              WhatsApp Connection
+            </h2>
+            <p className="text-[13px] text-[#66635B] mt-0.5">
+              Choose how to connect WhatsApp: <strong>QR Direct Session</strong> or <strong>Meta Verified Cloud API</strong> (supports native clickable buttons, interactive lists, CTA URLs &amp; templates).
             </p>
           </div>
 
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {isMetaConnected && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EDF9F2] border border-[#CBEFD9] text-[#128C4A] text-xs font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Meta Cloud Live</span>
+              </span>
+            )}
+            {isQrConnected && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EDF9F2] border border-[#CBEFD9] text-[#128C4A] text-xs font-semibold">
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>QR Live · {connectedPhone}</span>
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Two Connection Option Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           <button
-            onClick={() => setShowQr(true)}
-            className="px-5 py-2.5 rounded-lg bg-[#1A1916] hover:bg-[#2C2B27] text-white text-xs font-medium transition-all shadow-sm flex items-center gap-2 shrink-0 cursor-pointer"
+            type="button"
+            onClick={() => setModeTab('qr')}
+            className={`text-left p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start justify-between gap-3 ${
+              modeTab === 'qr'
+                ? 'border-[#171614] bg-[#FAF9F6]'
+                : 'border-[#EAE8E1] bg-white hover:border-[#CFCBC0]'
+            }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>Link Personal / Business WhatsApp</span>
-            <ArrowRight className="w-3.5 h-3.5" />
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white border border-[#EAE8E1] flex items-center justify-center text-[#171614] shrink-0">
+                <QrCode className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-[#171614]">Option 1 · QR Code Connect</span>
+                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
+                    isQrConnected ? 'bg-[#EDF9F2] text-[#128C4A]' : 'bg-[#F3F2EE] text-[#66635B]'
+                  }`}>
+                    {isQrConnected ? 'CONNECTED' : '15-SEC SETUP'}
+                  </span>
+                </div>
+                <p className="text-xs text-[#66635B] mt-1 leading-relaxed">
+                  Scan QR with Personal WhatsApp or WhatsApp Business. Zero Meta approval needed, {ownLimitText} quota.
+                </p>
+              </div>
+            </div>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setModeTab('meta')}
+            className={`text-left p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start justify-between gap-3 ${
+              modeTab === 'meta'
+                ? 'border-[#128C4A] bg-[#EDF9F2]/60'
+                : 'border-[#EAE8E1] bg-white hover:border-[#CBEFD9]'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#EDF9F2] border border-[#CBEFD9] flex items-center justify-center text-[#128C4A] shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-[#171614]">Option 2 · Meta Verified Cloud API</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#128C4A] text-white font-semibold">
+                    {isMetaConnected ? 'VERIFIED LIVE' : 'OFFICIAL API'}
+                  </span>
+                </div>
+                <p className="text-xs text-[#66635B] mt-1 leading-relaxed">
+                  Connect official Meta API key for native clickable Reply Buttons, Interactive Lists, CTA URLs &amp; Templates.
+                </p>
+              </div>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* OPTION 1: QR CODE DIRECT SESSION                                  */}
+      {/* ================================================================= */}
+      {modeTab === 'qr' && (
+        <div className="rounded-2xl bg-white border border-[#EAE8E1] p-5 sm:p-6 space-y-5">
+          {isQrConnected ? (
+            <div className="p-5 rounded-xl bg-[#ECFBF3] border border-[#25D366]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-10 h-10 rounded-full bg-[#25D366] text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-[#1A1916] text-sm">
+                      QR WhatsApp Connected: {connectedPhone}
+                    </span>
+                    <span className="text-[10.5px] font-mono uppercase bg-[#25D366] text-white px-2 py-0.5 rounded font-bold">
+                      {ownLimitText} Active
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#0F9B4B] mt-0.5">
+                    Automations, CRM Chats, Broadcast, Team &amp; API Key run on your linked WhatsApp.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={handleDisconnectQr}
+                disabled={disconnecting}
+                className="px-3.5 py-2 rounded-lg border border-[#E5E5E5] hover:border-red-200 bg-white hover:bg-red-50 text-xs font-medium text-[#6B6860] hover:text-red-600 transition-colors flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
+              >
+                {disconnecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
+                <span>{disconnecting ? 'Disconnecting...' : 'Disconnect Device'}</span>
+              </button>
+            </div>
+          ) : showQr ? (
+            <div className="p-5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EAE8E1] pb-4">
+                <div>
+                  <h3 className="text-base font-semibold text-[#171614] flex items-center gap-2">
+                    <QrCode className="w-4 h-4" />
+                    <span>Scan WhatsApp QR Code</span>
+                  </h3>
+                  <p className="text-xs text-[#66635B] mt-0.5">
+                    Open WhatsApp → Linked Devices → Link a Device and scan below.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowQr(false)}
+                  className="text-xs text-[#7D7A72] hover:text-[#171614] cursor-pointer"
+                >
+                  Back
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+                <div className="md:col-span-5 flex flex-col items-center justify-center p-5 bg-white border border-[#EAE8E1] rounded-xl">
+                  {loadingQr && !qrData ? (
+                    <div className="w-56 h-56 flex flex-col items-center justify-center gap-3">
+                      <RefreshCw className="w-7 h-7 animate-spin text-[#171614]" />
+                      <p className="text-xs font-mono text-[#66635B]">Generating QR...</p>
+                    </div>
+                  ) : qrData ? (
+                    <div className="space-y-3 flex flex-col items-center">
+                      <img src={qrData} alt="WhatsApp QR Code" className="w-56 h-56 object-contain rounded-lg border border-gray-100" />
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={handleRefreshQr}
+                          disabled={loadingQr || resetting}
+                          className="text-[11px] font-mono text-[#66635B] hover:text-[#171614] bg-[#FAF9F6] border border-[#EAE8E1] px-2.5 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingQr ? 'animate-spin' : ''}`} />
+                          <span>Refresh</span>
+                        </button>
+                        <button
+                          onClick={handleResetSession}
+                          disabled={resetting || loadingQr}
+                          className="text-[11px] font-mono text-red-600 bg-red-50 border border-red-200 px-2.5 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <LogOut className="w-3 h-3" />
+                          <span>Reset Session</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="w-56 min-h-[14rem] flex flex-col items-center justify-center text-center gap-2.5">
+                      <AlertCircle className="w-7 h-7 text-amber-500" />
+                      <p className="text-xs text-[#66635B]">{qrError || 'Initializing...'}</p>
+                      <button
+                        onClick={fetchQrCode}
+                        className="text-xs bg-[#171614] text-white px-3 py-1.5 rounded-lg font-medium cursor-pointer"
+                      >
+                        Retry QR
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="md:col-span-7 space-y-4">
+                  <ol className="text-xs text-[#66635B] space-y-2.5 list-decimal list-inside leading-relaxed">
+                    <li>Open <strong>WhatsApp</strong> or <strong>WhatsApp Business</strong> on your phone.</li>
+                    <li>Go to <strong>Linked Devices → Link a Device</strong>.</li>
+                    <li>Scan the QR code — connection activates automatically.</li>
+                  </ol>
+                  <button
+                    onClick={handleResetSession}
+                    disabled={resetting || loadingQr}
+                    className="bg-amber-800 hover:bg-amber-900 text-white text-xs px-3.5 py-2 rounded-xl font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{resetting ? 'Wiping Session...' : 'Stuck? Wipe & Generate Fresh QR'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="p-5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h4 className="text-sm font-semibold text-[#171614]">QR WhatsApp not connected</h4>
+                <p className="text-xs text-[#66635B] max-w-xl">
+                  Link your Personal or Business WhatsApp by scanning a QR code — or switch to <strong>Option 2 (Meta Verified Cloud API)</strong> above for official interactive buttons.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowQr(true)}
+                className="px-5 py-2.5 rounded-xl bg-[#171614] hover:bg-[#2B2A27] text-white text-xs font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5 text-[#25D366]" />
+                <span>Scan QR Code</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* OPTION 2: META VERIFIED WHATSAPP CLOUD API (LIVE!)                */}
+      {/* ================================================================= */}
+      {modeTab === 'meta' && (
+        <div className="space-y-4">
+          {/* Capabilities Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {[
+              { icon: MousePointerClick, title: 'Clickable Reply Buttons', desc: 'Send up to 3 native WhatsApp tap buttons in flows & API calls' },
+              { icon: ListOrdered, title: 'Native Interactive Lists', desc: '1-2-3-4 menus open as Meta’s official clickable drawer' },
+              { icon: Link2, title: 'CTA URLs & Templates', desc: 'Send verified links, approved templates & green-tick branding' }
+            ].map((feat) => {
+              const FIcon = feat.icon;
+              return (
+                <div key={feat.title} className="rounded-2xl bg-white border border-[#EAE8E1] p-4 flex items-start gap-3">
+                  <span className="w-8 h-8 rounded-xl bg-[#EDF9F2] border border-[#CBEFD9] text-[#128C4A] flex items-center justify-center shrink-0">
+                    <FIcon className="w-4 h-4" />
+                  </span>
+                  <div>
+                    <div className="text-xs font-semibold text-[#171614]">{feat.title}</div>
+                    <div className="text-[11px] text-[#66635B] mt-0.5 leading-snug">{feat.desc}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left 7 Cols: Connect / Connected Credentials Panel */}
+            <div className="lg:col-span-7 rounded-2xl bg-white border border-[#EAE8E1] p-5 sm:p-6 space-y-5">
+              <div className="flex items-center justify-between gap-2 border-b border-[#F0EFEA] pb-3.5">
+                <div>
+                  <h3 className="text-[15px] font-semibold text-[#171614] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#128C4A]" />
+                    <span>Meta Verified Cloud API Credentials</span>
+                  </h3>
+                  <p className="text-xs text-[#7D7A72] mt-0.5">
+                    Verified live against Meta Graph API v21.0 · Access Token stored encrypted/0600 on server and never returned to browser.
+                  </p>
+                </div>
+                {isMetaConnected && (
+                  <button
+                    type="button"
+                    disabled={disconnectingMeta}
+                    onClick={handleDisconnectMeta}
+                    className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{disconnectingMeta ? 'Removing...' : 'Disconnect'}</span>
+                  </button>
+                )}
+              </div>
+
+              {isMetaConnected && (
+                <div className="p-4 rounded-xl bg-[#EDF9F2] border border-[#CBEFD9] flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#128C4A]" />
+                      <span className="text-sm font-semibold text-[#171614]">
+                        {metaCfg.verifiedName || 'Verified Business'} · {metaCfg.displayPhone || metaCfg.phoneNumberId}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-[#0F763E]">
+                      Quality: {metaCfg.qualityRating || 'GREEN'} · Token: {metaCfg.tokenMask || 'Saved'} · Sent: {metaCfg.totalSent || 0} · Received: {metaCfg.totalReceived || 0}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleConnectMeta} className="space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-[#55524B] mb-1">
+                      Phone Number ID <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={phoneNumberId}
+                      onChange={(e) => setPhoneNumberId(e.target.value)}
+                      placeholder="e.g. 109283746512345"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] focus:border-[#171614] focus:bg-white text-xs font-mono outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-[#55524B] mb-1">
+                      WABA ID <span className="text-[#9A968C]">(optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={wabaId}
+                      onChange={(e) => setWabaId(e.target.value)}
+                      placeholder="WhatsApp Business Account ID"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] focus:border-[#171614] focus:bg-white text-xs font-mono outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-[#55524B] mb-1">
+                    Permanent System User Access Token <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="password"
+                    required={!isMetaConnected}
+                    value={accessToken}
+                    onChange={(e) => setAccessToken(e.target.value)}
+                    placeholder={isMetaConnected ? `Saved (${metaCfg.tokenMask}) — paste new token to rotate` : 'EAAG... (from Meta Business Manager → System Users)'}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] focus:border-[#171614] focus:bg-white text-xs font-mono outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] font-medium text-[#55524B] mb-1">
+                    Meta App Secret <span className="text-[#9A968C]">(recommended for HMAC webhook security)</span>
+                  </label>
+                  <input
+                    type="password"
+                    value={appSecret}
+                    onChange={(e) => setAppSecret(e.target.value)}
+                    placeholder={metaCfg?.hasAppSecret ? 'Saved on server — paste to update' : 'Optional Meta App Secret'}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] focus:border-[#171614] focus:bg-white text-xs font-mono outline-none"
+                  />
+                </div>
+
+                {metaError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{metaError}</span>
+                  </div>
+                )}
+
+                {metaSuccess && (
+                  <div className="p-3 rounded-xl bg-[#EDF9F2] border border-[#CBEFD9] text-xs text-[#128C4A] flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{metaSuccess}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={connectingMeta}
+                  className="px-5 py-2.5 rounded-xl bg-[#128C4A] hover:bg-[#0F763E] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {connectingMeta ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  <span>{connectingMeta ? 'Verifying with Meta...' : isMetaConnected ? 'Update & Re-Verify Meta API' : 'Verify & Connect Meta Cloud API'}</span>
+                </button>
+              </form>
+            </div>
+
+            {/* Right 5 Cols: Webhook Setup + Interactive Button Test Sender */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* Webhook Configuration Box */}
+              <div className="rounded-2xl bg-white border border-[#EAE8E1] p-5 space-y-3.5">
+                <div>
+                  <h4 className="text-sm font-semibold text-[#171614]">1. Paste Webhook into Meta App</h4>
+                  <p className="text-[11.5px] text-[#7D7A72] mt-0.5">
+                    In Meta Developers → WhatsApp → Configuration, paste these two values and subscribe to <code className="font-mono text-[#171614]">messages</code>.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-mono uppercase text-[#9A968C] mb-1">Callback URL</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={metaCfg?.webhookUrl || 'https://wapi.5araang.in/api/webhooks/whatsapp-cloud'}
+                        className="flex-1 px-3 py-2 rounded-lg bg-[#FAF9F6] border border-[#EAE8E1] text-[11px] font-mono text-[#171614] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyText(metaCfg?.webhookUrl || 'https://wapi.5araang.in/api/webhooks/whatsapp-cloud', 'url')}
+                        className="p-2 rounded-lg bg-[#171614] text-white cursor-pointer"
+                      >
+                        {copiedField === 'url' ? <Check className="w-3.5 h-3.5 text-[#25D366]" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-mono uppercase text-[#9A968C] mb-1">Verify Token (Unique to You)</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={loadingMeta ? 'Loading...' : (metaCfg?.webhookVerifyToken || 'Connect to generate')}
+                        className="flex-1 px-3 py-2 rounded-lg bg-[#FAF9F6] border border-[#EAE8E1] text-[11px] font-mono text-[#171614] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyText(metaCfg?.webhookVerifyToken || '', 'token')}
+                        className="p-2 rounded-lg bg-[#171614] text-white cursor-pointer"
+                      >
+                        {copiedField === 'token' ? <Check className="w-3.5 h-3.5 text-[#25D366]" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Interactive Button Test Box */}
+              <div className="rounded-2xl bg-white border border-[#EAE8E1] p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-[#171614]">2. Test Native Buttons</h4>
+                  <div className="flex items-center gap-1 bg-[#FAF9F6] p-0.5 rounded-lg border border-[#EAE8E1] text-[10.5px]">
+                    {['buttons', 'text'].map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setTestMode(t)}
+                        className={`px-2 py-0.5 rounded-md font-medium capitalize cursor-pointer ${
+                          testMode === t ? 'bg-[#171614] text-white' : 'text-[#66635B]'
+                        }`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={handleSendMetaTest} className="space-y-2.5">
+                  <input
+                    type="text"
+                    value={testTo}
+                    onChange={(e) => setTestTo(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] text-xs font-mono outline-none"
+                  />
+                  <textarea
+                    rows={2}
+                    value={testMsg}
+                    onChange={(e) => setTestMsg(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#DEDCD4] text-xs outline-none resize-none"
+                  />
+                  {testFeedback && (
+                    <div className={`p-2.5 rounded-xl text-[11px] border ${
+                      testFeedback.ok ? 'bg-[#EDF9F2] border-[#CBEFD9] text-[#128C4A]' : 'bg-red-50 border-red-200 text-red-700'
+                    }`}>
+                      {testFeedback.text}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={!isMetaConnected || sendingTest || !testTo.trim()}
+                    className="w-full py-2.5 rounded-xl bg-[#171614] hover:bg-[#2B2A27] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {sendingTest ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>{sendingTest ? 'Sending...' : testMode === 'buttons' ? 'Send Test Interactive Buttons' : 'Send Test Text'}</span>
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

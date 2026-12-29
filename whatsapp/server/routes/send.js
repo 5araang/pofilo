@@ -5,23 +5,23 @@ const db = require('../db');
 const { apiKeyAuth } = require('../middleware/auth');
 const { safeCompare } = require('../lib/crypto');
 
+async function dispatchReserved(quota, ...args) {
+    try {
+        return await whatsAppService.sendMessage(...args);
+    } catch (error) {
+        await db.releaseQuota(quota);
+        throw error;
+    }
+}
+
 /**
  * GET /api/v1/status
  * Public Gateway Health Check
  */
 router.get('/status', async (req, res) => {
-    const status = await whatsAppService.getStatus();
-    const queueStats = whatsAppService.getQueueStats();
     res.json({
         service: 'WhatsApp Developer Gateway',
-        status: status.ready ? 'ONLINE' : (status.hasQr ? 'AWAITING_PAIRING' : 'INITIALIZING'),
-        connectedNumber: status.phone ? status.phone.replace(/(\d{4})\d+(\d{2})/, '$1****$2') : null,
-        antiBanQueue: {
-            active: true,
-            pending: queueStats.pending,
-            processing: queueStats.isProcessing,
-            totalDispatched: queueStats.totalSent
-        },
+        status: 'ONLINE',
         timestamp: new Date().toISOString()
     });
 });
@@ -30,8 +30,8 @@ router.get('/status', async (req, res) => {
  * GET /api/v1/queue/status
  * Realtime Anti-Ban Queue Status
  */
-router.get('/queue/status', async (req, res) => {
-    const stats = whatsAppService.getQueueStats();
+router.get('/queue/status', apiKeyAuth, async (req, res) => {
+    const stats = whatsAppService.getQueueStats(req.user.id);
     res.json({
         success: true,
         queue: stats,
@@ -51,7 +51,7 @@ router.get('/queue/status', async (req, res) => {
  * Relieves VPS from doing auth/quota/database checking
  * 
  * Headers:
- *   x-worker-secret: sarang_wh_admin_2026
+ *   x-worker-secret: configured worker credential
  * 
  * Body:
  *   { "userId": "...", "phone": "+91...", "message": "...", "channelId": "...", "options": {...} }
@@ -68,15 +68,19 @@ router.post('/worker-dispatch', async (req, res) => {
     const target = channelId || channel || phone || to;
     const bodyContent = message || text;
 
-    if (!target || !bodyContent) {
+    if (typeof userId !== 'string' || !userId.trim() || typeof target !== 'string' || !target.trim() || typeof bodyContent !== 'string' || !bodyContent.trim() || bodyContent.length > 4000) {
         return res.status(400).json({ success: false, error: 'Missing target (phone/channelId) or message' });
     }
 
     const isChannel = Boolean(channelId || channel || String(target).endsWith('@newsletter'));
 
     try {
-        const sendResult = await whatsAppService.sendMessage(
-            userId || 'admin', 
+        const status = await whatsAppService.getStatus(userId);
+        if (!status.ready) return res.status(503).json({ success: false, error: 'Connect your WhatsApp before sending.' });
+        const quota = await db.checkAndIncrementQuota(userId);
+        if (!quota.allowed) return res.status(429).json({ success: false, error: quota.error });
+        const sendResult = await dispatchReserved(quota,
+            userId, 
             target, 
             String(bodyContent).trim(),
             { ...(options || {}), isChannel }
@@ -109,7 +113,7 @@ router.post('/worker-dispatch', async (req, res) => {
  *     "options": { "simulateTyping": true, "minDelayMs": 1500, "maxDelayMs": 3500 }
  *   }
  */
-router.post('/send', apiKeyAuth, async (req, res) => {
+async function send(req, res) {
     const { phone, to, channelId, channel, message, text, options } = req.body;
     const userId = req.user.id;
 
@@ -124,7 +128,7 @@ router.post('/send', apiKeyAuth, async (req, res) => {
         });
     }
 
-    if (!content || typeof content !== 'string' || content.trim().length === 0) {
+    if (!content || typeof content !== 'string' || content.trim().length === 0 || content.length > 4000) {
         return res.status(400).json({
             success: false,
             error: 'Invalid or missing "message" field. Message body cannot be empty.'
@@ -148,7 +152,7 @@ router.post('/send', apiKeyAuth, async (req, res) => {
     }
 
     if (!preStats.isUnlimited && preStats.remainingToday <= 0) {
-        const limitErr = `Daily limit of ${preStats.limit.toLocaleString()} messages reached. Connect your own WhatsApp or upgrade your plan for higher limits.`;
+        const limitErr = `Daily limit of ${preStats.limit.toLocaleString()} messages reached. Upgrade your plan for higher limits.`;
         await db.logMessage({
             userId,
             recipient: cleanTarget,
@@ -171,14 +175,15 @@ router.post('/send', apiKeyAuth, async (req, res) => {
 
     // 2. Dispatch via WhatsApp Anti-Ban Queue (strictly own device if linked)
     try {
-        const sendResult = await whatsAppService.sendMessage(userId, cleanTarget, cleanMessage, {
+        if (!(await whatsAppService.getStatus(userId)).ready) throw new Error("Connect your WhatsApp before sending.");
+        const quotaCheck = await db.checkAndIncrementQuota(userId);
+        if (!quotaCheck.allowed) return res.status(429).json({ success: false, error: quotaCheck.error });
+        const sendResult = await dispatchReserved(quotaCheck, userId, cleanTarget, cleanMessage, {
             ...(options || {}),
-            isChannel,
-            forceOwnDevice: Boolean(preStats.hasOwnDevice)
+            isChannel
         });
 
-        // 3. Deduct quota ONLY after successful delivery
-        const quotaCheck = await db.checkAndIncrementQuota(userId);
+
 
         // Record successful dispatch
         await db.logMessage({
@@ -224,7 +229,7 @@ router.post('/send', apiKeyAuth, async (req, res) => {
             error: dispatchErr.message || 'WhatsApp service is disconnected.',
             contactUrl: dispatchErr.contactUrl || 'https://whape.5araang.in/workspace',
             supportUrl: 'https://5araang.in',
-            quotaCharged: false,
+
             quota: {
                 plan: preStats.profile?.plan || 'free',
                 dailyLimit: preStats.limit,
@@ -233,7 +238,8 @@ router.post('/send', apiKeyAuth, async (req, res) => {
             }
         });
     }
-});
+}
+router.post('/send', apiKeyAuth, send);
 
 /**
  * POST /api/v1/channel/send
@@ -254,7 +260,7 @@ router.post('/channel/send', apiKeyAuth, async (req, res) => {
     req.body.channelId = targetChannel;
     req.body.message = content;
     // Route into main sender
-    return router.handle(req, res);
+    return send(req, res);
 });
 
 /**
@@ -267,27 +273,28 @@ router.post('/broadcast', apiKeyAuth, async (req, res) => {
     const list = recipients || phoneList;
     const content = message || text;
 
-    if (!Array.isArray(list) || list.length === 0) {
+    if (!Array.isArray(list) || !list.length || list.some(to => typeof to !== 'string' || !to.trim())) {
         return res.status(400).json({
             success: false,
             error: 'Recipients must be a non-empty array of phone numbers or channel IDs.'
         });
     }
 
-    if (!content || typeof content !== 'string' || content.trim().length === 0) {
+    if (!content || typeof content !== 'string' || content.trim().length === 0 || content.length > 4000) {
         return res.status(400).json({
             success: false,
             error: 'Message body text is required.'
         });
     }
 
+    if (!(await whatsAppService.getStatus(userId)).ready) return res.status(503).json({ success: false, error: "Connect your WhatsApp before sending." });
     const batchSize = list.length;
 
     // Check quota for entire batch
     const currentStats = await db.getUserStats(userId);
-    const remainingQuota = Math.max(0, currentStats.limit - currentStats.sentToday);
+    const remainingQuota = Math.max(0, currentStats.remainingToday);
 
-    if (remainingQuota < batchSize) {
+    if (!currentStats.isUnlimited && remainingQuota < batchSize) {
         return res.status(429).json({
             success: false,
             error: `Insufficient daily quota for batch broadcast. You requested ${batchSize} messages, but have ${remainingQuota} remaining today.`,
@@ -299,9 +306,8 @@ router.post('/broadcast', apiKeyAuth, async (req, res) => {
         });
     }
 
-    const isOwn = Boolean(currentStats.hasOwnDevice);
-    const minBroadcastDelay = isOwn ? 2000 : 4000;
-    const maxBroadcastDelay = isOwn ? 2500 : 5000;
+    const minBroadcastDelay = 2000;
+    const maxBroadcastDelay = 2500;
 
     const batchResults = [];
     for (let i = 0; i < list.length; i++) {
@@ -320,12 +326,11 @@ router.post('/broadcast', apiKeyAuth, async (req, res) => {
                 break;
             }
 
-            const sendRes = await whatsAppService.sendMessage(userId, recipient, content.trim(), {
+            const sendRes = await dispatchReserved(q, userId, recipient, content.trim(), {
                 ...(options || {}),
                 simulateTyping: true,
                 minDelayMs: minBroadcastDelay,
-                maxDelayMs: maxBroadcastDelay,
-                forceOwnDevice: Boolean(currentStats.hasOwnDevice)
+                maxDelayMs: maxBroadcastDelay
             });
             await db.logMessage({
                 userId,

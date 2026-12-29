@@ -275,7 +275,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess, initialTab =
           {step === 'identifier' && 'Sign in with email or phone number'}
           {step === 'profile' && 'Add your email, phone number, and username'}
           {step === 'address' && 'Optional now — required before payment if you upgrade'}
-          {step === 'otp' && (META_APP_REVIEW_MODE ? 'Check your email for the 6-digit verification code' : 'Check your email or WhatsApp for the 6-digit code')}
+          {step === 'otp' && ('Check your email for the 6-digit verification code')}
         </p>
 
         {error && (

@@ -30,13 +30,11 @@ import (
 )
 
 type otpRecord struct {
-	Code            string
-	PhoneCode       string
-	Phone           string
-	RequirePhoneOTP bool
-	ExpiresAt       time.Time
-	SentAt          time.Time
-	Attempts        int
+	Code      string
+	Phone     string
+	ExpiresAt time.Time
+	SentAt    time.Time
+	Attempts  int
 }
 
 type rateWindow struct {
@@ -124,8 +122,12 @@ func recordAutoReply(userID, target string) {
 
 func isOriginAllowedForKey(reqOrigin, allowedSpec string) bool {
 	spec := strings.TrimSpace(allowedSpec)
-	if spec == "" || spec == "*" || strings.TrimSpace(reqOrigin) == "" {
+	if spec == "" || spec == "*" {
 		return true
+	}
+	// Security fix: when allowed domains are restricted, do NOT bypass on missing Origin/Referer!
+	if strings.TrimSpace(reqOrigin) == "" {
+		return false
 	}
 	u, err := url.Parse(reqOrigin)
 	reqHost := strings.ToLower(strings.TrimSpace(reqOrigin))
@@ -436,6 +438,66 @@ func main() {
 	database := db.New(cfg.SupabaseURL, cfg.SupabaseKey)
 	waMgr := wa.NewManager(cwd)
 	wsMgr := workspace.NewManager(cwd)
+	eventBroker := workspace.NewEventBroker()
+
+	hasAnyWhatsApp := func(uid string) bool {
+		return waMgr.GetUserStatus(uid)["ready"] == true || wsMgr.HasMetaCloudConnected(uid)
+	}
+
+	sendReservedMetaOrQR := func(uid, target, message string, channel bool, metaPayload *workspace.MetaCloudSendPayload, receipt **db.QuotaResult) (string, string, string, error) {
+		qrReady := waMgr.GetUserStatus(uid)["ready"] == true
+		metaReady := wsMgr.HasMetaCloudConnected(uid)
+		if !qrReady && !metaReady {
+			return "", "", "", fmt.Errorf("Connect your WhatsApp (QR or Meta Verified Cloud API) in the workspace before sending")
+		}
+		quota, err := database.CheckAndIncrementQuota(uid, true)
+		if err != nil {
+			return "", "", "", err
+		}
+		if !quota.Allowed {
+			return "", "", "", fmt.Errorf("Daily message limit reached")
+		}
+		var id, recipient, mode string
+		var sendErr error
+		// Prefer Meta Verified Cloud API when connected & non-channel (supports native interactive buttons, lists, CTAs, templates!)
+		if metaReady && !channel {
+			p := workspace.MetaCloudSendPayload{
+				To:   target,
+				Type: "text",
+				Text: message,
+			}
+			if metaPayload != nil {
+				p = *metaPayload
+				p.To = target
+			}
+			id, recipient, sendErr = wsMgr.SendMetaCloudMessage(uid, p)
+			mode = "meta_cloud"
+		} else if qrReady {
+			id, recipient, mode, sendErr = waMgr.SendMessage(uid, target, message, channel, true)
+		} else {
+			sendErr = fmt.Errorf("WhatsApp Channels require QR WhatsApp connection")
+		}
+		if sendErr != nil {
+			if err := database.ReleaseQuota(quota); err != nil {
+				log.Printf("[Quota] Release failed for %s: %v", uid, err)
+			}
+		} else {
+			eventBroker.Publish(uid, "message_sent", map[string]any{
+				"recipient": recipient,
+				"mode":      mode,
+				"messageId": id,
+			})
+		}
+		if receipt != nil {
+			*receipt = quota
+		}
+		return id, recipient, mode, sendErr
+	}
+
+	sendReserved := func(uid, target, message string, channel bool, receipt **db.QuotaResult) (string, string, string, error) {
+		return sendReservedMetaOrQR(uid, target, message, channel, nil, receipt)
+	}
+
 	accStore := workspace.NewAccountStore(wsMgr.RootDir)
 	serverAIKeys := workspace.ServerAIKeys{
 		DefaultProvider:  cfg.AIDefaultProvider,
@@ -445,6 +507,7 @@ func main() {
 		OpenAIKeys:       cfg.OpenAIAPIKeys,
 		DeepSeekKeys:     cfg.DeepSeekAPIKeys,
 		OpenRouterKeys:   cfg.OpenRouterAPIKeys,
+		OpenRouterModels: cfg.OpenRouterModels,
 	}
 
 	waMgr.OnIncomingMessage = func(userID, chatJID, phone, pushName, text string) {
@@ -483,8 +546,14 @@ func main() {
 		}
 		actions, matchedName := wsMgr.RunIncomingWorkflow(userID, replyTarget, phone, pushName, text, isNew)
 
-		// If no rule matched, check if user enabled Fallback AI (skipping contacts in Human Handover)
-		if len(actions) == 0 {
+		preStats, statsErr := database.GetUserStats(userID, true)
+		if statsErr != nil || (!preStats.IsUnlimited && preStats.RemainingToday <= 0) {
+			return
+		}
+		isProPlan := strings.EqualFold(preStats.Profile.Plan, "pro")
+
+		// If no rule matched, check if Pro user enabled Fallback AI (skipping contacts in Human Handover)
+		if len(actions) == 0 && isProPlan {
 			aiCfg, aiErr := wsMgr.GetAIConfig(userID)
 			if aiErr == nil && aiCfg.Enabled {
 				_, handoverActive := wsMgr.GetContactHistoryAndHandover(userID, replyTarget, phone)
@@ -501,14 +570,34 @@ func main() {
 		if len(actions) == 0 {
 			return
 		}
-		preStats, statsErr := database.GetUserStats(userID, true)
-		if statsErr != nil || (!preStats.IsUnlimited && preStats.RemainingToday <= 0) {
-			return
-		}
 		sentAny := false
 		for _, act := range actions {
 			if act.DelaySec > 0 {
 				time.Sleep(time.Duration(act.DelaySec) * time.Second)
+			}
+			if act.Type == "webhook" && act.WebhookURL != "" {
+				hookURL := act.WebhookURL
+				payload := act.WebhookPayload
+				go func(u, targetURL string, body map[string]any) {
+					parsed, pErr := url.Parse(targetURL)
+					if pErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || isPrivateOrLoopbackIP(parsed.Hostname()) {
+						return
+					}
+					b, _ := json.Marshal(body)
+					client := &http.Client{Timeout: 6 * time.Second}
+					req, rErr := http.NewRequest("POST", targetURL, bytes.NewReader(b))
+					if rErr != nil {
+						return
+					}
+					req.Header.Set("Content-Type", "application/json")
+					resp, err := client.Do(req)
+					if err != nil {
+						log.Printf("[WS %s] Webhook %s failed: %v", u, targetURL, err)
+						return
+					}
+					_ = resp.Body.Close()
+				}(userID, hookURL, payload)
+				continue
 			}
 			if act.Type == "sheet_sync" && act.SheetRow != nil {
 				row := *act.SheetRow
@@ -531,7 +620,7 @@ func main() {
 					if shouldWaAlert {
 						alert := fmt.Sprintf("*New %s Saved*\nWorkflow: %s\nCustomer: %s (%s)\n%s: %s",
 							strings.ToUpper(r.Type), r.Workflow, r.Customer, r.Phone, r.Field, r.Answer)
-						_, _, _, _ = waMgr.SendMessage(u, connCfg.WhatsAppAlert.OwnerPhone, alert, false, true)
+						_, _, _, _ = sendReserved(u, connCfg.WhatsAppAlert.OwnerPhone, alert, false, nil)
 					}
 				}(userID, row)
 				continue
@@ -544,6 +633,10 @@ func main() {
 			if act.Type == "notify_team" && act.Target != "" {
 				dest = act.Target
 			} else if act.Type == "ai_reply" {
+				if !isProPlan {
+					log.Printf("[WS %s] Skipping AI reply node '%s': Pro plan required", userID, matchedName)
+					continue
+				}
 				history, handoverActive := wsMgr.GetContactHistoryAndHandover(userID, replyTarget, phone)
 				if handoverActive {
 					continue
@@ -563,26 +656,29 @@ func main() {
 					for _, tm := range teamMembers {
 						if tm.Active && tm.Phone != "" {
 							alert := fmt.Sprintf("*Human Handover Requested*\nCustomer: %s (%s)\nMessage: %s", pushName, phone, text)
-							_, _, _, _ = waMgr.SendMessage(userID, tm.Phone, alert, false, true)
+							_, _, _, _ = sendReserved(userID, tm.Phone, alert, false, nil)
 						}
 					}
 				}
 			}
 
-			if strings.TrimSpace(outText) == "" {
+			if strings.TrimSpace(outText) == "" && act.MetaPayload == nil {
 				continue
 			}
-			msgID, disp, _, sendErr := waMgr.SendMessage(userID, dest, outText, false, true)
+			msgID, disp, _, sendErr := sendReservedMetaOrQR(userID, dest, outText, false, act.MetaPayload, nil)
 			if sendErr != nil {
 				log.Printf("[WS %s] Action '%s' (%s) failed for %s: %v", userID, matchedName, act.Type, dest, sendErr)
 				continue
 			}
 			sentAny = true
-			_, _ = database.CheckAndIncrementQuota(userID, true)
 			if isCustomerReply {
 				_, _, _ = wsMgr.AppendChatMessageWithJID(userID, chatJID, phone, pushName, "auto", outText)
 			}
 			database.LogMessage(userID, disp, "[Auto: "+matchedName+"] "+outText, "delivered", msgID, "")
+			eventBroker.Publish(userID, "incoming_message", map[string]any{
+				"phone":    phone,
+				"workflow": matchedName,
+			})
 			log.Printf("[WS %s] Executed '%s' (%s) -> %s (msgId=%s)", userID, matchedName, act.Type, dest, msgID)
 		}
 		if sentAny {
@@ -615,19 +711,19 @@ func main() {
 
 	// ---------------- PUBLIC / DEVELOPER API (/api/v1) ----------------
 	mux.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
-		pool := waMgr.GetAdminPoolStatus()
-		status := "INITIALIZING"
-		if pool["ready"] == true {
-			status = "ONLINE"
-		}
 		writeJSON(w, 200, map[string]any{
 			"service":   "WhatsApp Developer Gateway (Go)",
-			"status":    status,
+			"status":    "ONLINE",
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 	})
 
 	handleSend := func(w http.ResponseWriter, r *http.Request, forceChannel bool) {
+		clientIP := extractClientIP(r)
+		if !allowRate("v1_ip:"+clientIP, 60, time.Minute) {
+			writeJSON(w, 429, map[string]any{"success": false, "error": "Too many requests from this IP. Slow down."})
+			return
+		}
 		rawKey := r.Header.Get("X-API-Key")
 		if rawKey == "" {
 			rawKey = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -635,6 +731,10 @@ func main() {
 		validated, err := database.ValidateApiKey(rawKey)
 		if err != nil || validated == nil {
 			writeJSON(w, 401, map[string]any{"success": false, "error": "Invalid or revoked API key."})
+			return
+		}
+		if !allowRate("v1_key:"+validated.KeyID, 120, time.Minute) {
+			writeJSON(w, 429, map[string]any{"success": false, "error": "Rate limit exceeded for this API key."})
 			return
 		}
 		if validated.User.Role == "banned" {
@@ -646,17 +746,30 @@ func main() {
 			reqOrigin = r.Header.Get("Referer")
 		}
 		if !isOriginAllowedForKey(reqOrigin, validated.AllowedOrigins) {
-			writeJSON(w, 403, map[string]any{"success": false, "error": "Origin not permitted for this API key."})
+			writeJSON(w, 403, map[string]any{"success": false, "error": "Origin not permitted for this API key. Set Allowed Domains to * for server-to-server requests."})
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		var body struct {
-			Phone     string `json:"phone"`
-			To        string `json:"to"`
-			ChannelID string `json:"channelId"`
-			Channel   string `json:"channel"`
-			Message   string `json:"message"`
-			Text      string `json:"text"`
+			Phone        string                              `json:"phone"`
+			To           string                              `json:"to"`
+			ChannelID    string                              `json:"channelId"`
+			Channel      string                              `json:"channel"`
+			Message      string                              `json:"message"`
+			Text         string                              `json:"text"`
+			Type         string                              `json:"type"`
+			Header       string                              `json:"header"`
+			Footer       string                              `json:"footer"`
+			ButtonLabel  string                              `json:"buttonLabel"`
+			CTAUrl       string                              `json:"ctaUrl"`
+			Buttons      []workspace.MetaInteractiveButton   `json:"buttons"`
+			ListItems    []workspace.MetaInteractiveListItem `json:"listItems"`
+			TemplateName string                              `json:"templateName"`
+			TemplateLang string                              `json:"templateLang"`
+			MediaType    string                              `json:"mediaType"`
+			MediaURL     string                              `json:"mediaUrl"`
+			Caption      string                              `json:"caption"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON body."})
@@ -676,8 +789,9 @@ func main() {
 		if msg == "" {
 			msg = body.Text
 		}
-		if len(strings.TrimSpace(target)) < 5 || strings.TrimSpace(msg) == "" {
-			writeJSON(w, 400, map[string]any{"success": false, "error": "Valid phone/channelId and message are required."})
+		hasInteractive := len(body.Buttons) > 0 || len(body.ListItems) > 0 || body.TemplateName != "" || body.CTAUrl != "" || body.MediaURL != ""
+		if len(strings.TrimSpace(target)) < 5 || (strings.TrimSpace(msg) == "" && !hasInteractive) {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Valid phone/channelId and message (or interactive payload) are required."})
 			return
 		}
 		if len(msg) > workspace.MaxMessageLength {
@@ -686,7 +800,7 @@ func main() {
 		}
 
 		userID := validated.User.ID
-		hasOwn := waMgr.HasUserSession(userID)
+		hasOwn := hasAnyWhatsApp(userID)
 		preStats, err := database.GetUserStats(userID, hasOwn)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to check quota."})
@@ -706,9 +820,47 @@ func main() {
 			return
 		}
 
+		var metaPayload *workspace.MetaCloudSendPayload
+		if hasInteractive {
+			mType := strings.ToLower(strings.TrimSpace(body.Type))
+			if mType == "" {
+				if len(body.Buttons) > 0 {
+					mType = "buttons"
+				} else if len(body.ListItems) > 0 {
+					mType = "list"
+				} else if body.CTAUrl != "" {
+					mType = "cta_url"
+				} else if body.TemplateName != "" {
+					mType = "template"
+				} else if body.MediaURL != "" {
+					mType = "media"
+				}
+			}
+			metaPayload = &workspace.MetaCloudSendPayload{
+				Type:         mType,
+				Text:         strings.TrimSpace(msg),
+				Header:       body.Header,
+				Footer:       body.Footer,
+				ButtonLabel:  body.ButtonLabel,
+				CTAUrl:       body.CTAUrl,
+				Buttons:      body.Buttons,
+				ListItems:    body.ListItems,
+				TemplateName: body.TemplateName,
+				TemplateLang: body.TemplateLang,
+				MediaType:    body.MediaType,
+				MediaURL:     body.MediaURL,
+				Caption:      body.Caption,
+			}
+		}
+
 		isChannel := forceChannel || body.ChannelID != "" || body.Channel != "" || strings.HasSuffix(target, "@newsletter")
-		msgID, disp, _, sendErr := waMgr.SendMessage(userID, target, strings.TrimSpace(msg), isChannel, hasOwn)
+		var receipt *db.QuotaResult
+		msgID, disp, deliveryMode, sendErr := sendReservedMetaOrQR(userID, target, strings.TrimSpace(msg), isChannel, metaPayload, &receipt)
 		if sendErr != nil {
+			if sendErr.Error() == "Daily message limit reached" {
+				writeJSON(w, 429, map[string]any{"success": false, "error": sendErr.Error()})
+				return
+			}
 			database.LogMessage(userID, target, msg, "failed", "", sendErr.Error())
 			errCode := 231
 			code := "WHATSAPP_DISCONNECTED"
@@ -719,13 +871,12 @@ func main() {
 				contactURL = de.ContactURL
 			}
 			writeJSON(w, 503, map[string]any{
-				"success":      false,
-				"errorCode":    errCode,
-				"code":         code,
-				"error":        sendErr.Error(),
-				"contactUrl":   contactURL,
-				"supportUrl":   "https://whape.5araang.in/contact",
-				"quotaCharged": false,
+				"success":    false,
+				"errorCode":  errCode,
+				"code":       code,
+				"error":      sendErr.Error(),
+				"contactUrl": contactURL,
+				"supportUrl": "https://whape.5araang.in/contact",
 				"quota": map[string]any{
 					"plan":           preStats.Profile.Plan,
 					"dailyLimit":     preStats.Limit,
@@ -736,20 +887,20 @@ func main() {
 			return
 		}
 
-		q, _ := database.CheckAndIncrementQuota(userID, hasOwn)
 		database.LogMessage(userID, disp, msg, "delivered", msgID, "")
 		writeJSON(w, 200, map[string]any{
-			"success":   true,
-			"status":    "delivered",
-			"recipient": disp,
-			"isChannel": isChannel,
-			"messageId": msgID,
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
+			"success":      true,
+			"status":       "delivered",
+			"deliveryMode": deliveryMode,
+			"recipient":    disp,
+			"isChannel":    isChannel,
+			"messageId":    msgID,
+			"timestamp":    time.Now().UTC().Format(time.RFC3339),
 			"quota": map[string]any{
-				"plan":           q.Plan,
-				"dailyLimit":     q.Limit,
-				"usedToday":      q.Used,
-				"remainingToday": q.Remaining,
+				"plan":           preStats.Profile.Plan,
+				"dailyLimit":     preStats.Limit,
+				"usedToday":      receipt.Used,
+				"remainingToday": receipt.Remaining,
 			},
 		})
 	}
@@ -942,69 +1093,50 @@ func main() {
 			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not generate verification code."})
 			return
 		}
-		phoneCode, _ := cryptoRandOTP()
+		record := &otpRecord{Phone: phone, SentAt: now, ExpiresAt: now.Add(10 * time.Minute)}
+		otpStore[email] = record
 		otpMu.Unlock()
-
-		// 1. Send Email OTP via Resend
-		if cfg.ResendAPIKey != "" {
-			payload, _ := json.Marshal(map[string]any{
-				"from":    cfg.ResendFrom,
-				"to":      []string{email},
-				"subject": fmt.Sprintf("%s is your Whape verification code", code),
-				"html":    fmt.Sprintf("<p>Your Whape email verification code is <strong>%s</strong>. Valid for 10 minutes.</p>", code),
-			})
-			req, _ := http.NewRequest("POST", "https://api.resend.com/emails", bytes.NewReader(payload))
-			req.Header.Set("Authorization", "Bearer "+cfg.ResendAPIKey)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
-			if err != nil || resp.StatusCode >= 400 {
-				writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to send verification email."})
-				return
+		defer func() {
+			otpMu.Lock()
+			defer otpMu.Unlock()
+			if otpStore[email] == record && record.Code == "" {
+				delete(otpStore, email)
 			}
-			resp.Body.Close()
+		}()
+		if cfg.ResendAPIKey == "" {
+			writeJSON(w, 503, map[string]any{"success": false, "error": "Email verification is unavailable."})
+			return
 		}
-
-		// 2. Send WhatsApp OTP from Whape gateway to verify the user's phone number
-		phoneOtpSent := false
-		requirePhoneOtp := false
-		if phone != "" {
-			if adm := waMgr.PickBestAdmin(); adm != nil {
-				waMsg := fmt.Sprintf("*%s* is your Whape WhatsApp verification code. Valid for 10 minutes.", phoneCode)
-				if _, _, waErr := adm.Send(phone, waMsg, false, 0, 0); waErr == nil {
-					phoneOtpSent = true
-					// Require verifying BOTH email & phone on new signups or unverified phone numbers
-					if body.IsNewUser || existingAcc == nil || !existingAcc.PhoneVerified {
-						requirePhoneOtp = true
-					}
-				} else {
-					log.Printf("[AUTH] WhatsApp OTP dispatch failed for %s: %v", phone, waErr)
-				}
-			}
+		payload, _ := json.Marshal(map[string]any{
+			"from":    cfg.ResendFrom,
+			"to":      []string{email},
+			"subject": fmt.Sprintf("%s is your Whape verification code", code),
+			"html":    fmt.Sprintf("<p>Your Whape email verification code is <strong>%s</strong>. Valid for 10 minutes.</p>", code),
+		})
+		req, _ := http.NewRequest("POST", "https://api.resend.com/emails", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+cfg.ResendAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+		if err == nil {
+			defer resp.Body.Close()
+		}
+		if err != nil || resp.StatusCode >= 400 {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Failed to send verification email."})
+			return
 		}
 
 		otpMu.Lock()
-		otpStore[email] = &otpRecord{
-			Code:            code,
-			PhoneCode:       phoneCode,
-			Phone:           phone,
-			RequirePhoneOTP: requirePhoneOtp,
-			ExpiresAt:       now.Add(10 * time.Minute),
-			SentAt:          now,
-			Attempts:        0,
-		}
+		record.Code = code
 		otpMu.Unlock()
 
 		msg := "Verification code sent to " + workspace.MaskEmail(email)
-		if phoneOtpSent {
-			msg = "Verification codes sent to " + workspace.MaskEmail(email) + " and WhatsApp (" + phone + ")"
-		}
 		writeJSON(w, 200, map[string]any{
 			"success":         true,
 			"email":           email,
 			"maskedEmail":     workspace.MaskEmail(email),
 			"phone":           phone,
-			"phoneOtpSent":    phoneOtpSent,
-			"requirePhoneOtp": requirePhoneOtp,
+			"phoneOtpSent":    false,
+			"requirePhoneOtp": false,
 			"message":         msg,
 			"cooldownSeconds": 60,
 		})
@@ -1036,10 +1168,14 @@ func main() {
 			}
 		}
 		otp := strings.TrimSpace(body.OTP)
-		phoneOtp := strings.TrimSpace(body.PhoneOTP)
 
 		otpMu.Lock()
 		rec := otpStore[email]
+		if rec != nil && rec.Code == "" {
+			otpMu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": "Verification code is pending"})
+			return
+		}
 		if rec == nil || time.Now().After(rec.ExpiresAt) {
 			delete(otpStore, email)
 			otpMu.Unlock()
@@ -1053,29 +1189,17 @@ func main() {
 			return
 		}
 
-		emailOk := safeEq(rec.Code, otp)
-		phoneOk := rec.PhoneCode != "" && safeEq(rec.PhoneCode, phoneOtp)
-		// For existing users where dual OTP isn't mandatory, allow entering either Email OTP or WhatsApp OTP in main box
-		if !rec.RequirePhoneOTP && !emailOk && rec.PhoneCode != "" && safeEq(rec.PhoneCode, otp) {
-			emailOk = true
-			phoneOk = true
-		}
-
-		if !emailOk || (rec.RequirePhoneOTP && !phoneOk) {
+		if !safeEq(rec.Code, otp) {
 			rec.Attempts++
 			if rec.Attempts >= 5 {
 				delete(otpStore, email)
 			}
 			otpMu.Unlock()
-			errMsg := "Invalid or expired verification code."
-			if emailOk && rec.RequirePhoneOTP && !phoneOk {
-				errMsg = "Invalid WhatsApp verification code. Please check the code sent by Whape."
-			}
-			writeJSON(w, 400, map[string]any{"success": false, "error": errMsg})
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid or expired verification code."})
 			return
 		}
 		verifiedPhone := rec.Phone
-		phoneWasVerified := phoneOk
+		phoneWasVerified := false
 		// Single-use: consume OTP immediately on success
 		delete(otpStore, email)
 		otpMu.Unlock()
@@ -1091,10 +1215,7 @@ func main() {
 			return
 		}
 
-		finalPhone := body.Phone
-		if finalPhone == "" {
-			finalPhone = verifiedPhone
-		}
+		finalPhone := verifiedPhone
 
 		// Persist / merge account metadata (username, phone, verified flags, optional billing address)
 		savedAcc, accErr := accStore.UpsertAccount(workspace.AccountRecord{
@@ -1196,7 +1317,9 @@ func main() {
 
 	mux.HandleFunc("GET /api/user/stats", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
 		uid := fmt.Sprint(c["id"])
-		stats, err := database.GetUserStats(uid, waMgr.HasUserSession(uid))
+		metaConnected := wsMgr.HasMetaCloudConnected(uid)
+		qrConnected := waMgr.GetUserStatus(uid)["ready"] == true
+		stats, err := database.GetUserStats(uid, qrConnected || metaConnected)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
 			return
@@ -1207,6 +1330,8 @@ func main() {
 			"limit":          stats.Limit,
 			"isUnlimited":    stats.IsUnlimited,
 			"hasOwnDevice":   stats.HasOwnDevice,
+			"metaConnected":  metaConnected,
+			"qrConnected":    qrConnected,
 			"deviceMode":     stats.DeviceMode,
 			"usedToday":      stats.UsedToday,
 			"remainingToday": stats.RemainingToday,
@@ -1224,23 +1349,325 @@ func main() {
 	}))
 
 	mux.HandleFunc("POST /api/user/keys", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		if !allowRate("create_key:"+uid, 12, time.Hour) {
+			writeJSON(w, 429, map[string]any{"success": false, "error": "Key creation rate limit reached. Try again later."})
+			return
+		}
+		existing, _ := database.GetUserKeys(uid)
+		if len(existing) >= 25 {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Maximum of 25 active API keys reached. Revoke unused keys first."})
+			return
+		}
 		var body struct {
 			Name           string `json:"name"`
 			AllowedDomains string `json:"allowed_domains"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		raw, rec, err := database.CreateApiKey(fmt.Sprint(c["id"]), body.Name, body.AllowedDomains)
+		raw, rec, err := database.CreateApiKey(uid, body.Name, body.AllowedDomains)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
+		eventBroker.Publish(uid, "api_key_changed", map[string]any{"action": "created", "keyId": rec.ID})
 		writeJSON(w, 200, map[string]any{"success": true, "apiKey": raw, "keyRecord": rec})
 	}))
 
-	mux.HandleFunc("DELETE /api/user/keys/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
-		_ = database.RevokeApiKey(fmt.Sprint(c["id"]), r.PathValue("id"))
+	mux.HandleFunc("PUT /api/user/keys/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			Name           string `json:"name"`
+			AllowedOrigins string `json:"allowed_origins"`
+			AllowedDomains string `json:"allowed_domains"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON"})
+			return
+		}
+		origins := body.AllowedOrigins
+		if origins == "" {
+			origins = body.AllowedDomains
+		}
+		if err := database.UpdateApiKey(uid, r.PathValue("id"), body.Name, origins); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		eventBroker.Publish(uid, "api_key_changed", map[string]any{"action": "updated", "keyId": r.PathValue("id")})
 		writeJSON(w, 200, map[string]any{"success": true})
 	}))
+
+	mux.HandleFunc("DELETE /api/user/keys/{id}", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		_ = database.RevokeApiKey(uid, r.PathValue("id"))
+		eventBroker.Publish(uid, "api_key_changed", map[string]any{"action": "revoked", "keyId": r.PathValue("id")})
+		writeJSON(w, 200, map[string]any{"success": true})
+	}))
+
+	// Real-Time Server-Sent Events (SSE) push stream — replaces 3s/8s polling loops!
+	mux.HandleFunc("GET /api/workspace/events", func(w http.ResponseWriter, r *http.Request) {
+		// Support Authorization header OR ?token= query param for native browser EventSource
+		tok := strings.TrimSpace(r.URL.Query().Get("token"))
+		if tok != "" && r.Header.Get("Authorization") == "" {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		claims, err := verifyJWT(r, cfg.JwtSecret)
+		if err != nil {
+			writeJSON(w, 401, map[string]any{"success": false, "error": "Unauthorized"})
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeJSON(w, 500, map[string]any{"success": false, "error": "Streaming unsupported"})
+			return
+		}
+		uid := fmt.Sprint(claims["id"])
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+
+		ch, cancel := eventBroker.Subscribe(uid)
+		defer cancel()
+
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"connected\",\"timestamp\":\"%s\"}\n\n", time.Now().UTC().Format(time.RFC3339))
+		flusher.Flush()
+
+		heartbeat := time.NewTicker(25 * time.Second)
+		defer heartbeat.Stop()
+
+		ctx := r.Context()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-ch:
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", string(msg))
+				flusher.Flush()
+			case <-heartbeat.C:
+				_, _ = fmt.Fprintf(w, ": keepalive\n\n")
+				flusher.Flush()
+			}
+		}
+	})
+
+	// Admin runtime AI key pool management (hot-reload OpenRouter & backup API keys without restarting!)
+	checkAdminKeyPoolAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if cfg.AdminSecret == "" {
+			writeJSON(w, 503, map[string]any{"success": false, "error": "Admin access not configured."})
+			return false
+		}
+		key := r.Header.Get("X-Admin-Secret")
+		if key == "" {
+			key = r.Header.Get("X-Admin-Key")
+		}
+		if !safeEq(key, cfg.AdminSecret) {
+			ip := extractClientIP(r)
+			if !allowRate("admin_fail:"+ip, 10, 15*time.Minute) {
+				writeJSON(w, 429, map[string]any{"success": false, "error": "Too many failed attempts."})
+				return false
+			}
+			writeJSON(w, 403, map[string]any{"success": false, "error": "Forbidden"})
+			return false
+		}
+		return true
+	}
+
+	mux.HandleFunc("GET /api/admin/ai-keys", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAdminKeyPoolAuth(w, r) {
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success": true,
+			"pool":    wsMgr.SafeRuntimeKeyPoolSummary(serverAIKeys),
+		})
+	})
+
+	mux.HandleFunc("PUT /api/admin/ai-keys", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAdminKeyPoolAuth(w, r) {
+			return
+		}
+		var body workspace.StoredKeyPool
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON"})
+			return
+		}
+		if err := wsMgr.SaveRuntimeServerKeys(body); err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"success": true,
+			"pool":    wsMgr.SafeRuntimeKeyPoolSummary(serverAIKeys),
+		})
+	})
+
+	// ---------------- META VERIFIED WHATSAPP CLOUD API ----------------
+	metaWebhookURL := "https://wapi.5araang.in/api/webhooks/whatsapp-cloud"
+
+	mux.HandleFunc("GET /api/workspace/meta-cloud", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		mc, err := wsMgr.GetMetaCloud(uid)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "metaCloud": mc.Safe(metaWebhookURL)})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/meta-cloud/connect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body struct {
+			PhoneNumberID string `json:"phoneNumberId"`
+			WABAID        string `json:"wabaId"`
+			AccessToken   string `json:"accessToken"`
+			AppSecret     string `json:"appSecret"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON"})
+			return
+		}
+		saved, err := wsMgr.ConnectMetaCloud(uid, body.PhoneNumberID, body.WABAID, body.AccessToken, body.AppSecret)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		eventBroker.Publish(uid, "meta_cloud_status", map[string]any{"connected": true, "phone": saved.DisplayPhone})
+		writeJSON(w, 200, map[string]any{"success": true, "metaCloud": saved.Safe(metaWebhookURL)})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/meta-cloud/disconnect", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		saved, err := wsMgr.DisconnectMetaCloud(uid)
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		eventBroker.Publish(uid, "meta_cloud_status", map[string]any{"connected": false})
+		writeJSON(w, 200, map[string]any{"success": true, "metaCloud": saved.Safe(metaWebhookURL)})
+	}))
+
+	mux.HandleFunc("POST /api/workspace/meta-cloud/test", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		uid := fmt.Sprint(c["id"])
+		var body workspace.MetaCloudSendPayload
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": "Invalid JSON"})
+			return
+		}
+		msgID, disp, err := wsMgr.SendMetaCloudMessage(uid, body)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		database.LogMessage(uid, disp, "[Meta Cloud Test] "+body.Text, "delivered", msgID, "")
+		writeJSON(w, 200, map[string]any{"success": true, "messageId": msgID, "recipient": disp})
+	}))
+
+	// Meta Cloud Webhook Verification (GET)
+	mux.HandleFunc("GET /api/webhooks/whatsapp-cloud", func(w http.ResponseWriter, r *http.Request) {
+		mode := r.URL.Query().Get("hub.mode")
+		token := r.URL.Query().Get("hub.verify_token")
+		challenge := r.URL.Query().Get("hub.challenge")
+		if mode == "subscribe" && challenge != "" {
+			if _, ok := wsMgr.FindUserByMetaWebhookVerifyToken(token); ok {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(challenge))
+				return
+			}
+		}
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte("Forbidden"))
+	})
+
+	// Meta Cloud Webhook Incoming Messages & Button/List Clicks (POST)
+	mux.HandleFunc("POST /api/webhooks/whatsapp-cloud", func(w http.ResponseWriter, r *http.Request) {
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		var payload struct {
+			Entry []struct {
+				Changes []struct {
+					Value struct {
+						Metadata struct {
+							PhoneNumberID string `json:"phone_number_id"`
+						} `json:"metadata"`
+						Contacts []struct {
+							Profile struct {
+								Name string `json:"name"`
+							} `json:"profile"`
+							WaID string `json:"wa_id"`
+						} `json:"contacts"`
+						Messages []struct {
+							From        string `json:"from"`
+							Type        string `json:"type"`
+							Text        *struct{ Body string `json:"body"` } `json:"text"`
+							Interactive *struct {
+								Type        string `json:"type"`
+								ButtonReply *struct {
+									ID    string `json:"id"`
+									Title string `json:"title"`
+								} `json:"button_reply"`
+								ListReply *struct {
+									ID    string `json:"id"`
+									Title string `json:"title"`
+								} `json:"list_reply"`
+							} `json:"interactive"`
+						} `json:"messages"`
+					} `json:"value"`
+				} `json:"changes"`
+			} `json:"entry"`
+		}
+		if json.Unmarshal(rawBody, &payload) != nil {
+			w.WriteHeader(200)
+			return
+		}
+		sigHeader := r.Header.Get("X-Hub-Signature-256")
+		for _, entry := range payload.Entry {
+			for _, ch := range entry.Changes {
+				pid := ch.Value.Metadata.PhoneNumberID
+				uid, mcCfg, ok := wsMgr.FindUserByMetaPhoneNumberID(pid)
+				if !ok {
+					continue
+				}
+				if !workspace.VerifyMetaCloudSignature(rawBody, sigHeader, mcCfg.AppSecret) {
+					log.Printf("[Meta Cloud %s] Rejected webhook with invalid signature", uid)
+					continue
+				}
+				nameByWa := map[string]string{}
+				for _, ct := range ch.Value.Contacts {
+					nameByWa[ct.WaID] = ct.Profile.Name
+				}
+				for _, msg := range ch.Value.Messages {
+					text := ""
+					if msg.Type == "text" && msg.Text != nil {
+						text = msg.Text.Body
+					} else if msg.Type == "interactive" && msg.Interactive != nil {
+						if msg.Interactive.ButtonReply != nil {
+							text = msg.Interactive.ButtonReply.ID
+							if text == "" {
+								text = msg.Interactive.ButtonReply.Title
+							}
+						} else if msg.Interactive.ListReply != nil {
+							text = msg.Interactive.ListReply.ID
+							if text == "" {
+								text = msg.Interactive.ListReply.Title
+							}
+						}
+					}
+					if strings.TrimSpace(text) == "" {
+						continue
+					}
+					wsMgr.IncrementMetaCloudReceived(uid)
+					pushName := nameByWa[msg.From]
+					go waMgr.OnIncomingMessage(uid, msg.From+"@s.whatsapp.net", msg.From, pushName, text)
+				}
+			}
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("EVENT_RECEIVED"))
+	})
 
 	mux.HandleFunc("GET /api/user/logs", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
 		lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -1304,7 +1731,9 @@ func main() {
 			writeJSON(w, 403, map[string]any{"success": false, "error": "Direct plan upgrades are disabled. Complete Razorpay checkout."})
 			return
 		}
-		var body struct{ Plan string `json:"plan"` }
+		var body struct {
+			Plan string `json:"plan"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		uid := fmt.Sprint(c["id"])
 		prof, err := database.UpgradeUserPlan(uid, body.Plan, waMgr.HasUserSession(uid))
@@ -1374,12 +1803,12 @@ func main() {
 			writeJSON(w, 403, map[string]any{
 				"success": false,
 				"code":    "OWN_WHATSAPP_REQUIRED",
-				"error":   "Connect your Personal WhatsApp or WhatsApp Business first. Whape Shared WhatsApp supports API Key requests only.",
+				"error":   "Connect your Personal WhatsApp or WhatsApp Business first.",
 			})
 			return
 		}
 		sendTarget := wsMgr.ResolveReplyTarget(uid, target)
-		msgID, disp, mode, sendErr := waMgr.SendMessage(uid, sendTarget, msg, body.IsChannel, true)
+		msgID, disp, mode, sendErr := sendReserved(uid, sendTarget, msg, body.IsChannel, nil)
 		if sendErr != nil {
 			database.LogMessage(uid, target, msg, "failed", "", sendErr.Error())
 			writeJSON(w, 503, map[string]any{"success": false, "error": sendErr.Error()})
@@ -1512,12 +1941,12 @@ func main() {
 			writeJSON(w, 403, map[string]any{
 				"success": false,
 				"code":    "OWN_WHATSAPP_REQUIRED",
-				"error":   "CRM Chats require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+				"error":   "CRM Chats require your Personal WhatsApp or WhatsApp Business.",
 			})
 			return
 		}
 		replyTarget := wsMgr.ResolveReplyTarget(uid, body.Phone)
-		msgID, disp, _, sendErr := waMgr.SendMessage(uid, replyTarget, msg, false, true)
+		msgID, disp, _, sendErr := sendReserved(uid, replyTarget, msg, false, nil)
 		if sendErr != nil {
 			writeJSON(w, 503, map[string]any{"success": false, "error": sendErr.Error()})
 			return
@@ -1569,7 +1998,7 @@ func main() {
 			writeJSON(w, 403, map[string]any{
 				"success": false,
 				"code":    "OWN_WHATSAPP_REQUIRED",
-				"error":   "Broadcasts require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+				"error":   "Broadcasts require your Personal WhatsApp or WhatsApp Business.",
 			})
 			return
 		}
@@ -1623,7 +2052,7 @@ func main() {
 						failed++
 						continue
 					}
-					msgID, disp, _, sendErr := waMgr.SendMessage(uid, ct.Phone, bc.Message, false, true)
+					msgID, disp, _, sendErr := sendReserved(uid, ct.Phone, bc.Message, false, nil)
 					if sendErr != nil {
 						failed++
 						database.LogMessage(uid, ct.Phone, bc.Message, "failed", "", sendErr.Error())
@@ -1724,13 +2153,15 @@ func main() {
 				writeJSON(w, 403, map[string]any{
 					"success": false,
 					"code":    "OWN_WHATSAPP_REQUIRED",
-					"error":   "Community announcements require your Personal WhatsApp or WhatsApp Business. Whape Shared WhatsApp supports API Key requests only.",
+					"error":   "Community announcements require your Personal WhatsApp or WhatsApp Business.",
 				})
 				return
 			}
-			if _, _, _, sendErr := waMgr.SendMessage(uid, body.GroupJID, body.Text, strings.HasSuffix(body.GroupJID, "@newsletter"), true); sendErr == nil {
-				reached = 1
+			if _, _, _, sendErr := sendReserved(uid, body.GroupJID, body.Text, strings.HasSuffix(body.GroupJID, "@newsletter"), nil); sendErr != nil {
+				writeJSON(w, 503, map[string]any{"success": false, "error": sendErr.Error()})
+				return
 			}
+			reached = 1
 		}
 		updated, err := wsMgr.AddCommunityUpdate(uid, commID, body.Text, reached)
 		if err != nil {
@@ -2555,59 +2986,11 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 		writeJSON(w, 200, map[string]any{"success": true, "recorded": true, "ip": ip})
 	})
 
-	mux.HandleFunc("GET /api/admin/whatsapp/status", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		pool := waMgr.GetAdminPoolStatus()
-		pool["success"] = true
-		pool["pool"] = waMgr.GetAdminPoolStatus()
-		writeJSON(w, 200, pool)
-	}))
-
-	mux.HandleFunc("GET /api/admin/whatsapp/qr", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		slot := waMgr.GetOrCreateAdminSlot(r.URL.Query().Get("slotId"))
-		_ = slot.Init()
-		for i := 0; i < 20; i++ {
-			st := slot.Status()
-			if st["ready"] == true || st["hasQr"] == true {
-				st["success"] = true
-				st["slotId"] = slot.ID
-				st["pool"] = waMgr.GetAdminPoolStatus()
-				writeJSON(w, 200, st)
-				return
-			}
-			time.Sleep(300 * time.Millisecond)
-		}
-		st := slot.Status()
-		st["success"] = true
-		st["slotId"] = slot.ID
-		writeJSON(w, 200, st)
-	}))
-
-	mux.HandleFunc("POST /api/admin/whatsapp/refresh-qr", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		slot := waMgr.GetOrCreateAdminSlot(r.URL.Query().Get("slotId"))
-		slot.Logout()
-		_ = slot.Init()
-		for i := 0; i < 20; i++ {
-			st := slot.Status()
-			if st["ready"] == true || st["hasQr"] == true {
-				st["success"] = true
-				st["slotId"] = slot.ID
-				st["pool"] = waMgr.GetAdminPoolStatus()
-				writeJSON(w, 200, st)
-				return
-			}
-			time.Sleep(300 * time.Millisecond)
-		}
-		st := slot.Status()
-		st["success"] = true
-		st["slotId"] = slot.ID
-		writeJSON(w, 200, st)
-	}))
-
-	mux.HandleFunc("POST /api/admin/whatsapp/logout", requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		slot := waMgr.GetOrCreateAdminSlot(r.URL.Query().Get("slotId"))
-		slot.Logout()
-		writeJSON(w, 200, map[string]any{"success": true, "slotId": slot.ID})
-	}))
+	goneAdminWA := requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 410, map[string]any{"error": "Connect your account from the workspace"})
+	})
+	mux.HandleFunc("GET /api/admin/whatsapp/", goneAdminWA)
+	mux.HandleFunc("POST /api/admin/whatsapp/", goneAdminWA)
 
 	// ---------------- PAYMENTS (/api/payments) ----------------
 	mux.HandleFunc("GET /api/payments/config", func(w http.ResponseWriter, r *http.Request) {
@@ -2634,8 +3017,67 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 		})
 	})
 
+	createRazorpayResource := func(path string, body map[string]any) (string, error) {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequest("POST", "https://api.razorpay.com/v1/"+path, bytes.NewReader(data))
+		if err != nil {
+			return "", err
+		}
+		req.SetBasicAuth(cfg.RazorpayKeyID, cfg.RazorpayKeySecret)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		var result struct {
+			ID string `json:"id"`
+		}
+		if resp.StatusCode >= 300 || json.NewDecoder(resp.Body).Decode(&result) != nil || result.ID == "" {
+			return "", fmt.Errorf("Checkout is unavailable")
+		}
+		return result.ID, nil
+	}
+	mux.HandleFunc("POST /api/payments/razorpay/create-subscription", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
+		var body struct {
+			Plan string `json:"plan"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || (body.Plan != "basic" && body.Plan != "pro") {
+			writeJSON(w, 400, map[string]any{"error": "Choose Basic or Pro"})
+			return
+		}
+		if cfg.RazorpayKeyID == "" || cfg.RazorpayKeySecret == "" {
+			writeJSON(w, 503, map[string]any{"error": "Payments are not configured"})
+			return
+		}
+		amount := cfg.BasicPriceINR
+		if body.Plan == "pro" {
+			amount = cfg.ProPriceINR
+		}
+		planID, err := createRazorpayResource("plans", map[string]any{
+			"period": "monthly", "interval": 1,
+			"item": map[string]any{"name": "Whape " + body.Plan, "currency": "INR", "amount": int(amount * 100)},
+		})
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "Could not prepare checkout"})
+			return
+		}
+		subID, err := createRazorpayResource("subscriptions", map[string]any{
+			"plan_id": planID, "total_count": 12, "customer_notify": 1,
+			"notes": map[string]string{"userId": fmt.Sprint(c["id"]), "plan": body.Plan},
+		})
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "Could not start subscription"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "subscriptionId": subID, "keyId": cfg.RazorpayKeyID})
+	}))
+
 	mux.HandleFunc("POST /api/payments/razorpay/verify-subscription", requireUser(func(w http.ResponseWriter, r *http.Request, c jwt.MapClaims) {
-		if cfg.RazorpayKeySecret == "" {
+		if cfg.RazorpayKeySecret == "" || cfg.RazorpayKeyID == "" {
 			writeJSON(w, 503, map[string]any{"success": false, "error": "Payments are not configured."})
 			return
 		}
@@ -2662,6 +3104,21 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 			return
 		}
 
+		subReq, _ := http.NewRequest("GET", "https://api.razorpay.com/v1/subscriptions/"+url.PathEscape(body.SubID), nil)
+		subReq.SetBasicAuth(cfg.RazorpayKeyID, cfg.RazorpayKeySecret)
+		subResp, subErr := (&http.Client{Timeout: 8 * time.Second}).Do(subReq)
+		if subErr != nil {
+			writeJSON(w, 503, map[string]any{"error": "Subscription verification unavailable"})
+			return
+		}
+		defer subResp.Body.Close()
+		var sub struct {
+			Notes map[string]string `json:"notes"`
+		}
+		if subResp.StatusCode != 200 || json.NewDecoder(subResp.Body).Decode(&sub) != nil || sub.Notes["userId"] != fmt.Sprint(c["id"]) {
+			writeJSON(w, 403, map[string]any{"error": "Subscription owner mismatch"})
+			return
+		}
 		// Prevent payment replay across requests or accounts
 		paymentMu.Lock()
 		if _, alreadyUsed := usedPaymentIDs[body.PaymentID]; alreadyUsed {
@@ -2671,6 +3128,14 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 		}
 		usedPaymentIDs[body.PaymentID] = time.Now()
 		paymentMu.Unlock()
+		activated := false
+		defer func() {
+			if !activated {
+				paymentMu.Lock()
+				delete(usedPaymentIDs, body.PaymentID)
+				paymentMu.Unlock()
+			}
+		}()
 
 		// Cross-verify payment amount via Razorpay API to prevent plan tampering
 		verifiedPlan := "basic"
@@ -2687,10 +3152,11 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 			}
 			defer resp.Body.Close()
 			var payInfo struct {
-				Status string `json:"status"`
-				Amount int    `json:"amount"` // in paise
+				Status   string `json:"status"`
+				Currency string `json:"currency"`
+				Amount   int    `json:"amount"` // in paise
 			}
-			if json.NewDecoder(resp.Body).Decode(&payInfo) != nil || (payInfo.Status != "captured" && payInfo.Status != "authorized") {
+			if json.NewDecoder(resp.Body).Decode(&payInfo) != nil || (payInfo.Status != "captured" || payInfo.Currency != "INR") {
 				writeJSON(w, 400, map[string]any{"success": false, "error": "Payment not captured."})
 				return
 			}
@@ -2715,6 +3181,7 @@ code{background:#F5F4EF;padding:2px 6px;border-radius:6px;font-size:12px;}</styl
 			writeJSON(w, 500, map[string]any{"success": false, "error": "Could not activate plan."})
 			return
 		}
+		activated = true
 		acc := accStore.FindByUserID(uid)
 		writeJSON(w, 200, map[string]any{"success": true, "profile": prof, "account": acc})
 	}))

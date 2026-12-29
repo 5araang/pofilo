@@ -1,21 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Key,
-  Code2,
-  Copy,
-  Check,
   BookOpen,
   Package,
   Clock,
-  Sparkles,
-  Plus,
-  RefreshCw
+  ShieldCheck,
+  Radio,
+  RefreshCw,
+  Copy,
+  Check,
+  Lock,
+  Smartphone,
+  Terminal
 } from 'lucide-react';
 import ApiKeysManager from '../ApiKeysManager';
 import NpmSdkSection from '../NpmSdkSection';
 import ApiDocs from '../ApiDocs';
 import MessageLogs from '../MessageLogs';
-import AntiBanTemplates from '../AntiBanTemplates';
 
 export default function DeveloperHubView({
   keys,
@@ -23,117 +24,110 @@ export default function DeveloperHubView({
   logs,
   loadingLogs,
   hasOwnDevice,
+  metaConnected = false,
+  sseConnected = false,
   activeKey,
-  initialConvertDraft,
   onCreateKey,
   onRevokeKey,
   onUpdateKey,
   onOpenGenerateKey,
   onRefreshLogs,
+  onNavigate,
   showToast
 }) {
-  const [devTab, setDevTab] = useState('convert'); // 'convert' | 'keys' | 'npm' | 'docs' | 'logs' | 'templates'
-  const [lang, setLang] = useState('curl'); // 'curl' | 'js' | 'python' | 'php'
-  const [phone, setPhone] = useState(initialConvertDraft?.phone || '919876543210');
-  const [message, setMessage] = useState(initialConvertDraft?.message || 'Hello! Your order #4821 is confirmed.');
-  const [copied, setCopied] = useState(false);
+  const [devTab, setDevTab] = useState('keys'); // 'keys' | 'logs' | 'realtime' | 'npm' | 'docs'
+  const [copiedId, setCopiedId] = useState('');
 
-  useEffect(() => {
-    if (initialConvertDraft) {
-      if (initialConvertDraft.phone) setPhone(initialConvertDraft.phone);
-      if (initialConvertDraft.message) setMessage(initialConvertDraft.message);
-      setDevTab('convert');
-    }
-  }, [initialConvertDraft]);
+  const copySnippet = (text, id) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(''), 1800);
+    if (showToast) showToast('Copied to clipboard');
+  };
 
-  const apiKeyDisplay = activeKey || 'wh_live_YOUR_API_KEY';
-  const safeMsg = JSON.stringify(message);
-  const safePhone = JSON.stringify(phone.replace(/[^\d+]/g, '') || '919876543210');
-
-  const snippets = {
-    curl: `curl -X POST https://wapi.5araang.in/api/v1/send \\
+  const buttonApiSnippet = `curl -X POST https://wapi.5araang.in/api/v1/send \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: ${apiKeyDisplay}" \\
-  -d '{"phone": ${safePhone}, "message": ${safeMsg}}'`,
-    js: `const res = await fetch('https://wapi.5araang.in/api/v1/send', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'X-API-Key': '${apiKeyDisplay}'
-  },
-  body: JSON.stringify({
-    phone: ${safePhone},
-    message: ${safeMsg}
-  })
-});
-const data = await res.json();`,
-    python: `import requests
+  -H "X-API-Key: wh_live_YOUR_SECRET_KEY" \\
+  -d '{
+    "phone": "+919876543210",
+    "type": "buttons",
+    "header": "Order Update",
+    "message": "Your order #4821 is ready. Choose an action:",
+    "buttons": [
+      { "id": "confirm", "title": "Confirm" },
+      { "id": "reschedule", "title": "Reschedule" },
+      { "id": "support", "title": "Talk to Team" }
+    ]
+  }'`;
 
-res = requests.post(
-    "https://wapi.5araang.in/api/v1/send",
-    headers={"X-API-Key": "${apiKeyDisplay}"},
-    json={"phone": ${safePhone}, "message": ${safeMsg}}
-)
-print(res.json())`,
-    php: `$ch = curl_init("https://wapi.5araang.in/api/v1/send");
-curl_setopt_array($ch, [
-  CURLOPT_POST => true,
-  CURLOPT_RETURNTRANSFER => true,
-  CURLOPT_HTTPHEADER => [
-    "Content-Type: application/json",
-    "X-API-Key: ${apiKeyDisplay}"
-  ],
-  CURLOPT_POSTFIELDS => json_encode([
-    "phone" => ${safePhone},
-    "message" => ${safeMsg}
-  ])
-]);
-$response = curl_exec($ch);`
-  };
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(snippets[lang]);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-    if (showToast) showToast('API snippet copied');
-  };
+  const textApiSnippet = `curl -X POST https://wapi.5araang.in/api/v1/send \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: wh_live_YOUR_SECRET_KEY" \\
+  -d '{"phone": "+919876543210", "message": "Your OTP is 847291."}'`;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold tracking-tight text-[#171614]">
-            API Keys &amp; Developer Converter
-          </h3>
-          <p className="text-[13px] text-[#7D7A72]">
-            Convert any WhatsApp message or automation into a ready-to-run REST API call using your key.
+    <div className="space-y-5">
+      {/* Compact Security & Routing Status Bar */}
+      <div className="rounded-2xl bg-white border border-[#EAE8E1] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 className="text-lg font-semibold tracking-tight text-[#171614]">
+              Developer API Keys
+            </h2>
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-[#EDF9F2] border border-[#CBEFD9] text-[#128C4A]">
+              <ShieldCheck className="w-3 h-3" />
+              <span>SHA-256 · Show-Once · Rate Limited</span>
+            </span>
+            <span className={`inline-flex items-center gap-1.5 text-[10.5px] font-mono px-2.5 py-0.5 rounded-full border ${
+              sseConnected
+                ? 'bg-[#EDF9F2] border-[#CBEFD9] text-[#128C4A]'
+                : 'bg-[#FAF9F6] border-[#EAE8E1] text-[#66635B]'
+            }`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${sseConnected ? 'bg-[#25D366]' : 'bg-[#B0AEA8]'}`} />
+              <span>{sseConnected ? 'SSE Live Push' : 'On-Demand Sync'}</span>
+            </span>
+          </div>
+          <p className="text-xs text-[#66635B]">
+            Full developer freedom — send text, OTPs, or native Meta interactive buttons directly from your own backend.
           </p>
         </div>
 
-        <button
-          onClick={onOpenGenerateKey}
-          className="px-4 py-2.5 rounded-xl bg-[#171614] hover:bg-[#2B2A27] text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New API Key</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate && onNavigate('device')}
+            className={`px-3 py-2 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              hasOwnDevice || metaConnected
+                ? 'bg-[#EDF9F2] border-[#CBEFD9] text-[#128C4A]'
+                : 'bg-[#FAF9F6] border-[#EAE8E1] text-[#171614]'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>
+              {metaConnected
+                ? 'Meta Verified Cloud API'
+                : hasOwnDevice
+                  ? 'QR WhatsApp Live'
+                  : 'Connect WhatsApp'}
+            </span>
+          </button>
+        </div>
       </div>
 
-      {/* Sub Navigation Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Sub Navigation Pills (NO Convert to API tab!) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
         {[
-          { id: 'convert', label: 'Convert to API', icon: Code2 },
           { id: 'keys', label: `API Keys (${keys.length})`, icon: Key },
-          { id: 'logs', label: `Logs (${logs.length})`, icon: Clock },
-          { id: 'npm', label: 'NPM SDK', icon: Package },
-          { id: 'docs', label: 'REST Docs', icon: BookOpen },
-          { id: 'templates', label: 'Anti-Ban Templates', icon: Sparkles }
+          { id: 'realtime', label: 'Webhooks & Buttons API', icon: Radio },
+          { id: 'logs', label: `Dispatch Logs (${logs.length})`, icon: Clock },
+          { id: 'npm', label: 'SDKs', icon: Package },
+          { id: 'docs', label: 'REST Docs', icon: BookOpen }
         ].map((t) => {
           const Icon = t.icon;
           return (
             <button
               key={t.id}
+              type="button"
               onClick={() => setDevTab(t.id)}
               className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer border ${
                 devTab === t.id
@@ -148,110 +142,113 @@ $response = curl_exec($ch);`
         })}
       </div>
 
-      {/* TAB 1: CONVERT TO API + KEYS SUMMARY */}
-      {devTab === 'convert' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-5 rounded-2xl bg-white border border-[#EAE8E1] p-5 space-y-4">
-              <div>
-                <h4 className="text-[15px] font-semibold text-[#171614]">Instant API converter</h4>
-                <p className="text-xs text-[#7D7A72] mt-0.5">
-                  Type a phone number and message to generate production code automatically.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-[11.5px] font-medium text-[#66635B] mb-1.5">Recipient phone</label>
-                <input
-                  type="text"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] text-xs font-mono outline-none focus:border-[#171614] focus:bg-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11.5px] font-medium text-[#66635B] mb-1.5">Message payload</label>
-                <textarea
-                  rows={4}
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] text-[13px] outline-none resize-none focus:border-[#171614] focus:bg-white"
-                />
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[10.5px] font-mono uppercase text-[#9A968C]">Active API Key</div>
-                  <div className="text-xs font-mono text-[#171614] truncate">
-                    {activeKey ? `${activeKey.slice(0, 14)}••••••••` : 'No key generated yet'}
-                  </div>
-                </div>
-                <button
-                  onClick={onOpenGenerateKey}
-                  className="px-3 py-1.5 rounded-lg bg-white border border-[#EAE8E1] hover:border-[#171614] text-xs font-medium text-[#171614] shrink-0 cursor-pointer"
-                >
-                  {activeKey ? '+ New' : 'Create key'}
-                </button>
-              </div>
-            </div>
-
-            <div className="lg:col-span-7 rounded-2xl bg-[#171614] text-[#F5F4F0] overflow-hidden border border-[#2A2926]">
-              <div className="px-4 py-3 border-b border-[#2A2926] flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-1">
-                  {[
-                    { id: 'curl', label: 'cURL' },
-                    { id: 'js', label: 'Node / JS' },
-                    { id: 'python', label: 'Python' },
-                    { id: 'php', label: 'PHP' }
-                  ].map((l) => (
-                    <button
-                      key={l.id}
-                      onClick={() => setLang(l.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-                        lang === l.id ? 'bg-[#25D366] text-[#0E2416] font-semibold' : 'text-[#A8A59C] hover:text-white'
-                      }`}
-                    >
-                      {l.label}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  onClick={handleCopy}
-                  className="px-3 py-1.5 rounded-lg bg-[#252420] hover:bg-[#32312C] text-xs font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-[#25D366]" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Copied' : 'Copy code'}</span>
-                </button>
-              </div>
-
-              <pre className="p-5 text-[12.5px] font-mono leading-relaxed overflow-x-auto text-[#E8E6DF]">
-                <code>{snippets[lang]}</code>
-              </pre>
-            </div>
-          </div>
-
+      {/* TAB 1: HARDENED API KEYS MANAGER */}
+      {devTab === 'keys' && (
+        <div className="space-y-5">
           <ApiKeysManager
             keys={keys}
             loading={loadingKeys}
             onCreateKey={onCreateKey}
             onRevokeKey={onRevokeKey}
             onUpdateKey={onUpdateKey}
-            hasOwnDevice={hasOwnDevice}
+            hasOwnDevice={hasOwnDevice || metaConnected}
+            metaConnected={metaConnected}
           />
+
+          {/* Security Hardening Checklist */}
+          <div className="rounded-2xl bg-white border border-[#EAE8E1] p-5 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#171614]">
+              <Lock className="w-4 h-4 text-[#128C4A]" />
+              <span>Active API Security Protections</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-[11.5px] text-[#55524B]">
+              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#F0EFEA]">
+                <div className="font-semibold text-[#171614]">Zero Plaintext Storage</div>
+                <p className="mt-0.5 text-[#7D7A72]">Keys are SHA-256 hashed on the server and never cached in browser localStorage.</p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#F0EFEA]">
+                <div className="font-semibold text-[#171614]">Strict Origin Lock</div>
+                <p className="mt-0.5 text-[#7D7A72]">Domain-locked keys reject spoofed or empty-Origin requests automatically.</p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#F0EFEA]">
+                <div className="font-semibold text-[#171614]">Brute-Force Rate Limits</div>
+                <p className="mt-0.5 text-[#7D7A72]">Per-IP (60/min), per-key (120/min), 32 KB payload cap, and 25-key limit.</p>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#F0EFEA]">
+                <div className="font-semibold text-[#171614]">JWT-Only Management</div>
+                <p className="mt-0.5 text-[#7D7A72]">Key CRUD strictly validates signed JWT identity with zero header spoofing.</p>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
-      {devTab === 'keys' && (
-        <ApiKeysManager
-          keys={keys}
-          loading={loadingKeys}
-          onCreateKey={onCreateKey}
-          onRevokeKey={onRevokeKey}
-          onUpdateKey={onUpdateKey}
-          hasOwnDevice={hasOwnDevice}
-        />
+      {/* TAB 2: WEBHOOKS, REAL-TIME SSE & INTERACTIVE BUTTONS API */}
+      {devTab === 'realtime' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-2xl bg-[#171614] text-white p-5 space-y-3 border border-[#2A2926]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Terminal className="w-4 h-4 text-[#25D366]" />
+                <span>Send Plain Text / OTP (QR or Meta Cloud)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => copySnippet(textApiSnippet, 'txt')}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedId === 'txt' ? <Check className="w-3 h-3 text-[#25D366]" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedId === 'txt' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <pre className="text-[11.5px] font-mono text-white/85 overflow-x-auto leading-relaxed">
+              <code>{textApiSnippet}</code>
+            </pre>
+          </div>
+
+          <div className="rounded-2xl bg-[#171614] text-white p-5 space-y-3 border border-[#2A2926]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <ShieldCheck className="w-4 h-4 text-[#25D366]" />
+                <span>Send Native Clickable Buttons (Meta Verified API)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => copySnippet(buttonApiSnippet, 'btn')}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedId === 'btn' ? <Check className="w-3 h-3 text-[#25D366]" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedId === 'btn' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <pre className="text-[11.5px] font-mono text-white/85 overflow-x-auto leading-relaxed">
+              <code>{buttonApiSnippet}</code>
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: LIVE LOGS (NO AUTO-REFRESH FLICKER) */}
+      {devTab === 'logs' && (
+        <div className="border border-[#EAE8E1] rounded-2xl p-6 bg-white">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h4 className="text-[15px] font-semibold text-[#171614]">Dispatch History</h4>
+              <p className="text-xs text-[#7D7A72]">
+                Updates automatically via live server push — click refresh anytime to pull history.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshLogs}
+              className="px-3 py-1.5 border border-[#EAE8E1] rounded-xl hover:border-[#171614] text-xs font-medium text-[#171614] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh</span>
+            </button>
+          </div>
+          <MessageLogs logs={logs} loading={loadingLogs} onRefresh={onRefreshLogs} />
+        </div>
       )}
 
       {devTab === 'npm' && (
@@ -262,27 +259,6 @@ $response = curl_exec($ch);`
       )}
 
       {devTab === 'docs' && <ApiDocs />}
-
-      {devTab === 'templates' && <AntiBanTemplates />}
-
-      {devTab === 'logs' && (
-        <div className="border border-[#EAE8E1] rounded-2xl p-6 bg-white">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h4 className="text-[15px] font-semibold text-[#171614]">Dispatch History</h4>
-              <p className="text-xs text-[#7D7A72]">All outbound messages sent via Workspace or API.</p>
-            </div>
-            <button
-              onClick={onRefreshLogs}
-              className="p-2 border border-[#EAE8E1] rounded-xl hover:border-[#171614] text-[#66635B] cursor-pointer"
-              title="Refresh logs"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <MessageLogs logs={logs} loading={loadingLogs} onRefresh={onRefreshLogs} />
-        </div>
-      )}
     </div>
   );
 }

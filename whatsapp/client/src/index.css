@@ -231,3 +231,23 @@
   transform-origin: 50% 85%;
   animation: whapeFlameFlicker 1.15s ease-in-out infinite;
 }
+
+/* n8n Canvas Animated Edge Flow */
+@keyframes n8nEdgeFlow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.n8n-edge-active {
+  stroke-dasharray: 6 6;
+  animation: n8nEdgeFlow 0.7s linear infinite;
+}
+
+.n8n-dot-grid {
+  background-color: #F6F5F1;
+  background-image: radial-gradient(#D5D1C6 1.25px, transparent 1.25px);
+}

@@ -172,15 +172,15 @@ router.use(adminAuth);
 router.get('/whape/overview', async (req, res) => {
     try {
         const overview = await db.getAdminOverview();
-        const gatewayStatus = await whatsAppService.getStatus();
+        const activeSessions = [...whatsAppService.userSessions.values()].filter(session => session.ready).length;
 
         res.json({
             success: true,
             gateway: {
-                ready: Boolean(gatewayStatus.ready),
-                connectedPhone: gatewayStatus.connectedPhone || null,
-                activeByodSessions: whatsAppService.userSessions ? whatsAppService.userSessions.size : 0,
-                mode: gatewayStatus.ready ? 'connected' : 'simulated'
+                ready: true,
+                connectedPhone: null,
+                activeByodSessions: activeSessions,
+                mode: 'own_device'
             },
             ...overview
         });
@@ -211,125 +211,12 @@ router.get('/whape/visitors', (req, res) => {
  * POST /api/admin/whape/send
  * Direct Admin Test Dispatcher
  */
-router.post('/whape/send', async (req, res) => {
-    const startTime = Date.now();
-    try {
-        const { phone, message } = req.body;
-        if (!phone || !message) {
-            return res.status(400).json({ success: false, error: 'Phone and message are required' });
-        }
-
-        const dispatchResult = await whatsAppService.sendMessage(null, phone, message);
-        const latency = Date.now() - startTime;
-
-        const logRecord = {
-            id: `admin_msg_${Date.now()}`,
-            user_id: 'admin',
-            user_email: 'admin@portfolio',
-            phone,
-            message_preview: message.substring(0, 80),
-            status: dispatchResult.success ? 'delivered' : 'failed',
-            message_id: dispatchResult.messageId,
-            latency_ms: latency,
-            created_at: new Date().toISOString()
-        };
-
-        await db.recordMessageLog(logRecord);
-
-        res.json({
-            success: true,
-            latency: `${latency}ms`,
-            messageId: dispatchResult.messageId,
-            recipient: dispatchResult.recipient || phone,
-            simulated: Boolean(dispatchResult.simulated)
-        });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.post('/whape/send', (req, res) => {
+    res.status(410).json({ success: false, error: 'Use your linked account and API key to send messages.' });
 });
 
-/**
- * GET /api/admin/whatsapp/status
- * Check live status of the WhatsApp bot session and full admin pool
- */
-router.get('/whatsapp/status', async (req, res) => {
-    try {
-        const slotId = req.query.slotId || null;
-        const status = await whatsAppService.getStatus();
-        const pool = whatsAppService.getAdminPoolStatus();
-        let slotStatus = null;
-        if (slotId && whatsAppService.adminPool && whatsAppService.adminPool.has(slotId)) {
-            slotStatus = await whatsAppService.adminPool.get(slotId).getStatus();
-        }
-        res.json({
-            success: true,
-            ...status,
-            pool,
-            slot: slotStatus ? { id: slotId, ...slotStatus } : null
-        });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-/**
- * GET /api/admin/whatsapp/qr
- * Fetch live WhatsApp QR code for master gateway bot or specific pool slot
- */
-router.get('/whatsapp/qr', async (req, res) => {
-    try {
-        const forceRefresh = req.query.refresh === 'true' || req.query.force === 'true';
-        const slotId = req.query.slotId || null;
-        const result = await whatsAppService.getSharedQr(forceRefresh, slotId);
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-/**
- * POST /api/admin/whatsapp/refresh-qr
- * Force wipe unregistered state and generate a brand new QR code
- */
-router.post('/whatsapp/refresh-qr', async (req, res) => {
-    try {
-        const slotId = req.body?.slotId || req.query?.slotId || null;
-        const result = await whatsAppService.refreshSharedQr(slotId);
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-/**
- * POST /api/admin/whatsapp/pairing-code
- * Request an 8-character pairing code to link a bot node via phone number
- */
-router.post('/whatsapp/pairing-code', async (req, res) => {
-    try {
-        const { phone, slotId } = req.body;
-        if (!phone) {
-            return res.status(400).json({ success: false, error: 'Phone number is required' });
-        }
-        const result = await whatsAppService.requestPairingCode(phone, slotId || null);
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-/**
- * POST /api/admin/whatsapp/logout
- * Disconnect and wipe the specified WhatsApp node (or primary master session)
- */
-router.post('/whatsapp/logout', async (req, res) => {
-    try {
-        const slotId = req.body?.slotId || req.query?.slotId || null;
-        const result = await whatsAppService.logout(slotId);
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.use('/whatsapp', (req, res) => {
+    res.status(410).json({ success: false, error: 'Connect your account from the workspace.' });
 });
 
 module.exports = router;

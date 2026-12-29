@@ -51,13 +51,25 @@ export default function WorkspaceHome({
   onRefreshStats,
   showToast
 }) {
-  const [phone, setPhone] = useState('');
-  const [recipientName, setRecipientName] = useState('');
-  const [message, setMessage] = useState('');
+  const userId = user?.id || user?.email;
+  const draftKey = `wh_home_composer_${String(userId || 'guest').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const [phone, setPhone] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(draftKey) || '{}').phone || ''; } catch { return ''; }
+  });
+  const [recipientName, setRecipientName] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(draftKey) || '{}').recipientName || ''; } catch { return ''; }
+  });
+  const [message, setMessage] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(draftKey) || '{}').message || ''; } catch { return ''; }
+  });
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState(null);
 
-  const userId = user?.id || user?.email;
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ phone, recipientName, message }));
+    } catch { }
+  }, [draftKey, phone, recipientName, message]);
   const activeAutomations = (workspace?.automations || []).filter((a) => a.enabled);
   const contacts = workspace?.crm?.contacts || [];
   const optedInCount = contacts.filter((c) => c.optedIn && !c.unsubscribed).length;
@@ -155,7 +167,7 @@ export default function WorkspaceHome({
                   : 'bg-[#FAF9F6] text-[#66635B] border-[#EAE8E1]'
               }`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${hasOwnDevice ? 'bg-[#25D366]' : 'bg-[#B0AEA8]'}`} />
-                {hasOwnDevice ? `Personal / Business WA Live · ${connectedPhone || 'Own Device'}` : 'Whape Shared · API Key Only'}
+                {hasOwnDevice ? `Personal / Business WA Live · ${connectedPhone || 'Own Device'}` : 'Connect your WhatsApp'}
               </span>
             </div>
             <div className="flex items-center gap-2.5 mt-1 text-[12px] text-[#7D7A72] flex-wrap">
@@ -182,7 +194,7 @@ export default function WorkspaceHome({
             </button>
           )}
           <button
-            onClick={() => onNavigate('automations')}
+            onClick={() => onNavigate('automations', 'new')}
             className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] hover:bg-[#F2F0EA] text-[#171614] border border-[#EAE8E1] text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -195,7 +207,7 @@ export default function WorkspaceHome({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="rounded-2xl bg-white border border-[#EAE8E1] p-4 sm:p-5">
           <div className="flex items-center justify-between text-[12px] text-[#7D7A72]">
-            <span>API Key quota today</span>
+            <span>Messages today</span>
             <Send className="w-3.5 h-3.5 text-[#9A968C]" />
           </div>
           <div className="mt-2.5 flex items-baseline gap-2">
@@ -279,15 +291,6 @@ export default function WorkspaceHome({
                 Message any customer directly — no code or templates required.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onConvertToApi({ phone: phone || '919876543210', message: message || 'Hello from Whape!' })}
-              className="hidden sm:inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#66635B] hover:text-[#171614] px-2.5 py-1.5 rounded-lg border border-[#EAE8E1] hover:border-[#D0CDC4] bg-[#FAF9F6] transition-colors cursor-pointer shrink-0"
-              title="Convert this message into an API request"
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Convert to API</span>
-            </button>
           </div>
 
           <form onSubmit={handleQuickSend} className="p-5 sm:p-6 space-y-4">
@@ -385,8 +388,8 @@ export default function WorkspaceHome({
             <div className="pt-1 flex items-center justify-between gap-3 flex-wrap">
               <span className="text-[11.5px] text-[#9A968C]">
                 {hasOwnDevice
-                  ? 'Sends directly via your Personal / Business WhatsApp (no API quota used)'
-                  : 'Connect Personal WhatsApp or WhatsApp Business to send Workspace messages (Whape Shared is API Key only)'}
+                  ? 'Sends directly via your Personal / Business WhatsApp'
+                  : 'Connect Personal WhatsApp or WhatsApp Business to send Workspace messages'}
               </span>
               {hasOwnDevice ? (
                 <button

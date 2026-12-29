@@ -551,7 +551,14 @@ func (m *Manager) SendMessage(userID, target, text string, isChannel, forceOwn b
 	safe := SanitizeID(userID)
 	hasOwn := safe != "" && m.HasUserSession(safe)
 	if forceOwn || hasOwn {
-		s := m.GetUserSession(safe, false)
+		var s *Session
+		if hasOwn {
+			s = m.GetUserSession(safe, false)
+		} else if safe != "" {
+			m.mu.RLock()
+			s = m.userSessions[safe]
+			m.mu.RUnlock()
+		}
 		if s == nil {
 			return "", "", "", &DisconnectedError{
 				Message:    "Your personal WhatsApp session is disconnected. Please scan QR in your workspace to reconnect.",

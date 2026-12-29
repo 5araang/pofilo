@@ -7,9 +7,12 @@ A clean, direct WhatsApp messaging REST gateway, management console, and officia
 - **SDK**: Zero-dependency official npm package (`whape` in `whatsapp/sdk`) with TypeScript definitions and dual ESM/CJS exports.
 - **Design**: Monochrome Inter typography, `#FFFFFF` canvas, authentic WhatsApp UI preview simulator, and `#1A1916` ink styling.
 - **Quota Tiers**:
-  - **Free Tier**: 5 messages per day (resets daily at 00:00 UTC).
-  - **Starter Tier**: 200 messages per day for ₹100/month.
-- **Admin Linking**: Owner-only WhatsApp bot session pairing via QR code or 8-digit code, secured by `ADMIN_SECRET`.
+  - **Free Tier**: 100 messages per day (resets daily at 00:00 UTC).
+  - **Basic Tier**: 5,000 messages per day for ₹99/month.
+  - **Pro Tier**: Unlimited messages for ₹299/month.
+
+Each customer links their own WhatsApp before sending. Apply `server/migrations/own_whatsapp_plans.sql` to an existing Supabase database before deploying either backend.
+
 
 ---
 
@@ -48,7 +51,7 @@ whatsapp/
     │   │   ├── QuickSendPlayground.jsx # Interactive handset simulator + cURL generator
     │   │   ├── ApiKeysManager.jsx# Generate / Revoke API keys
     │   │   ├── MessageLogs.jsx   # Realtime audit log with delivery status
-    │   │   ├── PricingSection.jsx# Free (5/day) vs Starter ₹100 (200/day)
+    │   │   ├── PricingSection.jsx# Free, Basic and Pro plans
     │   │   ├── ApiDocs.jsx       # Interactive REST API documentation
     │   │   ├── AdminConnectModal.jsx # Owner-only QR / 8-digit Pairing Portal
     │   │   ├── AuthModal.jsx     # Resend 6-digit passwordless Email OTP

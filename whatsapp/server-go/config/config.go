@@ -12,28 +12,29 @@ import (
 )
 
 type Config struct {
-	Port              string
-	NodeEnv           string
-	AdminSecret       string
-	WorkerSecret      string
-	JwtSecret         string
-	SupabaseURL       string
-	SupabaseKey       string
-	ResendAPIKey      string
-	ResendFrom        string
-	RazorpayKeyID     string
-	RazorpayKeySecret string
-	MerchantUPIID     string
-	MerchantName      string
-	BasicPriceINR     float64
-	ProPriceINR       float64
-	AIDefaultProvider string
-	AIPricePerReply   float64
-	GroqAPIKeys       []string
-	GeminiAPIKeys     []string
-	OpenAIAPIKeys     []string
-	DeepSeekAPIKeys    []string
-	OpenRouterAPIKeys  []string
+	Port                   string
+	NodeEnv                string
+	AdminSecret            string
+	WorkerSecret           string
+	JwtSecret              string
+	SupabaseURL            string
+	SupabaseKey            string
+	ResendAPIKey           string
+	ResendFrom             string
+	RazorpayKeyID          string
+	RazorpayKeySecret      string
+	MerchantUPIID          string
+	MerchantName           string
+	BasicPriceINR          float64
+	ProPriceINR            float64
+	AIDefaultProvider      string
+	AIPricePerReply        float64
+	GroqAPIKeys            []string
+	GeminiAPIKeys          []string
+	OpenAIAPIKeys          []string
+	DeepSeekAPIKeys        []string
+	OpenRouterAPIKeys      []string
+	OpenRouterModels       []string
 	GoogleClientID         string
 	GoogleClientSecret     string
 	GoogleRedirectURI      string
@@ -53,7 +54,7 @@ func parseKeyList(multiEnv, singleEnv string) []string {
 	var out []string
 	addRaw := func(raw string) {
 		for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
-			return r == ',' || r == '\n' || r == ';'
+			return r == ',' || r == '\n' || r == ';' || r == ' '
 		}) {
 			k := strings.TrimSpace(part)
 			if k != "" && !seen[k] {
@@ -64,6 +65,14 @@ func parseKeyList(multiEnv, singleEnv string) []string {
 	}
 	addRaw(os.Getenv(multiEnv))
 	addRaw(os.Getenv(singleEnv))
+	// Also support numbered env vars e.g. OPENROUTER_API_KEY_1 .. OPENROUTER_API_KEY_50
+	if singleEnv != "" {
+		for i := 1; i <= 50; i++ {
+			if v := os.Getenv(singleEnv + "_" + strconv.Itoa(i)); v != "" {
+				addRaw(v)
+			}
+		}
+	}
 	return out
 }
 
@@ -87,42 +96,35 @@ func Load() *Config {
 		workerSecret = adminSecret
 	}
 
-	basicPrice, err := strconv.ParseFloat(getEnv("BASIC_TIER_PRICE_INR", "100"), 64)
-	if err != nil {
-		basicPrice = 100
-	}
-	proPrice, err := strconv.ParseFloat(getEnv("PRO_TIER_PRICE_INR", "299"), 64)
-	if err != nil {
-		proPrice = 299
-	}
 	aiPrice, err := strconv.ParseFloat(getEnv("AI_PRICE_PER_REPLY_INR", "0.10"), 64)
 	if err != nil || aiPrice < 0 {
 		aiPrice = 0.10
 	}
 
 	return &Config{
-		Port:              getEnv("PORT", "3100"),
-		NodeEnv:           getEnv("NODE_ENV", "production"),
-		AdminSecret:       adminSecret,
-		WorkerSecret:      workerSecret,
-		JwtSecret:         jwtSecret,
-		SupabaseURL:       strings.TrimRight(os.Getenv("SUPABASE_URL"), "/"),
-		SupabaseKey:       strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY")),
-		ResendAPIKey:      strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
-		ResendFrom:        getEnv("RESEND_FROM_EMAIL", "Whape <otp@qrwalla.in>"),
-		RazorpayKeyID:     strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID")),
-		RazorpayKeySecret: strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET")),
-		MerchantUPIID:     getEnv("MERCHANT_UPI_ID", "7034624263@ptsbi"),
-		MerchantName:      getEnv("MERCHANT_NAME", "Whape"),
-		BasicPriceINR:     basicPrice,
-		ProPriceINR:       proPrice,
-		AIDefaultProvider: strings.ToLower(getEnv("AI_DEFAULT_PROVIDER", "openrouter")),
-		AIPricePerReply:   aiPrice,
-		GroqAPIKeys:       parseKeyList("GROQ_API_KEYS", "GROQ_API_KEY"),
-		GeminiAPIKeys:     parseKeyList("GEMINI_API_KEYS", "GEMINI_API_KEY"),
-		OpenAIAPIKeys:     parseKeyList("OPENAI_API_KEYS", "OPENAI_API_KEY"),
-		DeepSeekAPIKeys:    parseKeyList("DEEPSEEK_API_KEYS", "DEEPSEEK_API_KEY"),
-		OpenRouterAPIKeys:  parseKeyList("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY"),
+		Port:                   getEnv("PORT", "3100"),
+		NodeEnv:                getEnv("NODE_ENV", "production"),
+		AdminSecret:            adminSecret,
+		WorkerSecret:           workerSecret,
+		JwtSecret:              jwtSecret,
+		SupabaseURL:            strings.TrimRight(os.Getenv("SUPABASE_URL"), "/"),
+		SupabaseKey:            strings.TrimSpace(os.Getenv("SUPABASE_SERVICE_ROLE_KEY")),
+		ResendAPIKey:           strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ResendFrom:             getEnv("RESEND_FROM_EMAIL", "Whape <otp@qrwalla.in>"),
+		RazorpayKeyID:          strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID")),
+		RazorpayKeySecret:      strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET")),
+		MerchantUPIID:          getEnv("MERCHANT_UPI_ID", "7034624263@ptsbi"),
+		MerchantName:           getEnv("MERCHANT_NAME", "Whape"),
+		BasicPriceINR:          99,
+		ProPriceINR:            299,
+		AIDefaultProvider:      strings.ToLower(getEnv("AI_DEFAULT_PROVIDER", "openrouter")),
+		AIPricePerReply:        aiPrice,
+		GroqAPIKeys:            parseKeyList("GROQ_API_KEYS", "GROQ_API_KEY"),
+		GeminiAPIKeys:          parseKeyList("GEMINI_API_KEYS", "GEMINI_API_KEY"),
+		OpenAIAPIKeys:          parseKeyList("OPENAI_API_KEYS", "OPENAI_API_KEY"),
+		DeepSeekAPIKeys:        parseKeyList("DEEPSEEK_API_KEYS", "DEEPSEEK_API_KEY"),
+		OpenRouterAPIKeys:      parseKeyList("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY"),
+		OpenRouterModels:       parseKeyList("OPENROUTER_MODELS", "OPENROUTER_MODEL"),
 		GoogleClientID:         firstNonEmptyEnv("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:     firstNonEmptyEnv("GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURI:      getEnv("GOOGLE_OAUTH_REDIRECT_URI", "https://wapi.5araang.in/api/workspace/connectors/google/callback"),

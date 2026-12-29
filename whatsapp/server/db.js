@@ -31,6 +31,7 @@ if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY && !SUPABASE_URL.includes('your-su
     });
     console.log('[DB] Supabase PostgreSQL connected via Service Role');
 } else {
+    if (process.env.NODE_ENV === 'production') throw new Error('Supabase service credentials are required in production');
     console.warn('[DB] Supabase credentials not found. Using local store.');
 }
 
@@ -116,17 +117,9 @@ function getTodayString() {
 
 function calculateUserLimit(profile, hasDevice = false) {
     const plan = (profile.plan || 'free').toLowerCase();
-    const isBYOD = Boolean(hasDevice || profile.has_own_device || profile.device_mode === 'own');
-    if (plan === 'pro') {
-        // Pro (₹299/mo): 5,000 via admin shared OR Unlimited via own WhatsApp
-        return isBYOD ? 999999999 : 5000;
-    }
-    if (plan === 'basic' || plan === 'starter_pro') {
-        // Basic (₹100/mo): 1,000 via admin shared OR 5,000 via own WhatsApp
-        return isBYOD ? 5000 : 1000;
-    }
-    // Free (₹0): 300 via admin shared OR 1,000 via own WhatsApp
-    return isBYOD ? 1000 : 300;
+    if (plan === 'pro') return 999999999;
+    if (plan === 'basic' || plan === 'starter_pro') return 5000;
+    return 100;
 }
 
 function parseKeyMeta(rawName) {
@@ -153,6 +146,44 @@ function encodeKeyMeta(name, allowedOrigins = '*', rawKey = null) {
 }
 
 class DatabaseService {
+    async beginEmailChallenge(email, digest, cache) {
+        if (supabase) {
+            const { data, error } = await supabase.rpc('begin_email_challenge', { addr: email, token_hash: digest });
+            if (error) throw error;
+            return data;
+        }
+        const now = Date.now();
+        for (const [key, entry] of cache) {
+            if (now - entry.sent >= 600000) cache.delete(key);
+        }
+        if (now - (cache.get(email)?.sent || 0) < 60000) return false;
+        cache.set(email, { digest, sent: now, attempts: 0 });
+        return true;
+    }
+
+    async clearEmailChallenge(email, digest, cache) {
+        if (supabase) {
+            const { error } = await supabase.from('email_challenges').delete().eq('email', email).eq('digest', digest);
+            if (error) throw error;
+        } else if (cache.get(email)?.digest === digest) {
+            cache.delete(email);
+        }
+    }
+
+    async consumeEmailChallenge(email, digest, cache) {
+        if (supabase) {
+            const { data, error } = await supabase.rpc('consume_email_challenge', { addr: email, token_hash: digest });
+            if (error) throw error;
+            return data;
+        }
+        const entry = cache.get(email);
+        if (!entry || Date.now() - entry.sent >= 600000 || entry.attempts >= 5) return false;
+        entry.attempts++;
+        if (entry.digest !== digest) return false;
+        cache.delete(email);
+        return true;
+    }
+
     /**
      * Resolve user to a valid UUID profile in Supabase PostgreSQL and local JSON
      */
@@ -164,11 +195,11 @@ class DatabaseService {
             ? cleanId.toLowerCase()
             : ((cleanId === 'sarang' || cleanId === '8cda16eb-547a-4c0b-ae4b-e4ff417ed6b7') ? defaultEmail : null);
 
-        // ONLY sarangwalle@gmail.com is granted admin pro by default; new users start on free tier (300 shared / 1000 own)
+        // ONLY sarangwalle@gmail.com is granted admin pro by default; new users start on free tier
         const isOwnerAdmin = email === 'sarangwalle@gmail.com' || cleanId === 'sarang' || cleanId === '8cda16eb-547a-4c0b-ae4b-e4ff417ed6b7';
         const defaultRole = isOwnerAdmin ? 'admin' : 'user';
         const defaultPlan = isOwnerAdmin ? 'pro' : 'free';
-        const defaultLimit = isOwnerAdmin ? 5000 : 300;
+        const defaultLimit = isOwnerAdmin ? 999999999 : 100;
 
         let profile = null;
 
@@ -184,9 +215,9 @@ class DatabaseService {
                                 email: defaultEmail,
                                 role: 'admin',
                                 plan: 'pro',
-                                daily_limit: 5000
+                                daily_limit: 999999999
                             }).eq('id', cleanId).select().single();
-                            profile = healed || { ...p, email: defaultEmail, role: 'admin', plan: 'pro', daily_limit: 5000 };
+                            profile = healed || { ...p, email: defaultEmail, role: 'admin', plan: 'pro', daily_limit: 999999999 };
                         } else {
                             profile = p;
                         }
@@ -235,6 +266,8 @@ class DatabaseService {
                 }
             }
         }
+
+        if (supabase && !profile) throw new Error("Could not resolve verified profile");
 
         // Fallback: check inMemory / local_db.json (never fall back to Admin UUID for unknown users)
         if (!profile) {
@@ -309,7 +342,7 @@ class DatabaseService {
                 email: null,
                 role: 'user',
                 plan: 'free',
-                daily_limit: 5
+                daily_limit: 100
             };
 
             return {
@@ -330,64 +363,19 @@ class DatabaseService {
         const plan = (profile.plan || 'free').toLowerCase();
         const isPro = plan === 'pro';
         const isBasic = plan === 'basic' || plan === 'starter_pro';
-        const isUnlimited = isPro && hasDevice;
+        const isUnlimited = isPro;
         const limit = calculateUserLimit(profile, hasDevice);
 
         if (supabase) {
-            // Fetch today's count
-            const { data: usageRow } = await supabase
-                .from('daily_usage')
-                .select('*')
-                .eq('user_id', profile.id)
-                .eq('usage_date', today)
-                .single();
-
-            const currentCount = usageRow?.count || 0;
-
-            if (!isUnlimited && currentCount >= limit) {
-                const errorMsg = `Daily limit of ${limit.toLocaleString()} messages reached. Connect your own WhatsApp or upgrade your plan for higher limits.`;
-
-                return {
-                    allowed: false,
-                    plan: profile.plan,
-                    hasOwnDevice: hasDevice,
-                    limit,
-                    used: currentCount,
-                    remaining: 0,
-                    error: errorMsg
-                };
-            }
-
-            const newCount = currentCount + 1;
-            if (usageRow?.id) {
-                await supabase
-                    .from('daily_usage')
-                    .update({ count: newCount, updated_at: new Date().toISOString() })
-                    .eq('id', usageRow.id);
-            } else {
-                await supabase
-                    .from('daily_usage')
-                    .insert({
-                        user_id: profile.id,
-                        usage_date: today,
-                        count: newCount
-                    });
-            }
-
-            return {
-                allowed: true,
-                plan: profile.plan,
-                hasOwnDevice: hasDevice,
-                limit,
-                used: newCount,
-                remaining: limit - newCount
-            };
+            const { data, error } = await supabase.rpc('check_and_increment_quota', { p_user_id: profile.id });
+            if (error || !data) throw new Error('Daily quota unavailable');
+            return { ...data, hasOwnDevice: hasDevice };
         } else {
             const usageKey = `${profile.id}_${today}`;
             const currentCount = inMemory.dailyUsage.get(usageKey) || 0;
 
             if (!isUnlimited && currentCount >= limit) {
-                const errorMsg = `Daily limit of ${limit.toLocaleString()} messages reached. Connect your own WhatsApp or upgrade your plan for higher limits.`;
+                const errorMsg = `Daily limit of ${limit.toLocaleString()} messages reached. Upgrade your plan for higher limits.`;
 
                 return {
                     allowed: false,
@@ -406,6 +394,8 @@ class DatabaseService {
 
             return {
                 allowed: true,
+                usageDate: today,
+                profileId: profile.id,
                 plan: profile.plan,
                 hasOwnDevice: hasDevice,
                 limit,
@@ -415,11 +405,22 @@ class DatabaseService {
         }
     }
 
+    async releaseQuota({ profileId, usageDate }) {
+        if (supabase) {
+            const { error } = await supabase.rpc('release_message_quota', { p_user_id: profileId, p_day: usageDate });
+            if (error) throw error;
+            return;
+        }
+        const key = profileId + '_' + usageDate;
+        inMemory.dailyUsage.set(key, Math.max(0, (inMemory.dailyUsage.get(key) || 0) - 1));
+        saveLocalDb();
+    }
+
     /**
      * Record a message dispatch in Supabase PostgreSQL audit log
      */
     async logMessage({ userId, recipient, messagePreview, status, messageId, error }) {
-        const preview = (messagePreview || '').substring(0, 120);
+        const preview = '[Message content hidden]';
 
         if (supabase) {
             try {
@@ -475,7 +476,7 @@ class DatabaseService {
         const plan = (profile.plan || 'free').toLowerCase();
         const isPro = plan === 'pro';
         const isBasic = plan === 'basic' || plan === 'starter_pro';
-        const isUnlimited = isPro && hasDevice;
+        const isUnlimited = isPro;
         const limit = calculateUserLimit(profile, hasDevice);
 
         let usedToday = 0;
@@ -514,13 +515,13 @@ class DatabaseService {
                 daily_limit: limit,
                 is_unlimited: isUnlimited,
                 has_own_device: hasDevice,
-                device_mode: hasDevice ? 'own' : 'shared',
+                device_mode: hasDevice ? 'own' : 'disconnected',
                 rate_limit_seconds: hasDevice ? 0 : 5
             },
             limit,
             isUnlimited,
             hasOwnDevice: hasDevice,
-            deviceMode: hasDevice ? 'own' : 'shared',
+            deviceMode: hasDevice ? 'own' : 'disconnected',
             rateLimitSeconds: hasDevice ? 0 : 5,
             usedToday,
             remainingToday: isUnlimited ? 999999999 : Math.max(0, limit - usedToday),
@@ -749,7 +750,7 @@ class DatabaseService {
             }).eq('id', profile.id);
             return { ...profile, daily_limit: limit, has_own_device: Boolean(hasOwnDevice) };
         } else {
-            let user = inMemory.profiles.get(userId) || { plan: 'free', daily_limit: 300 };
+            let user = inMemory.profiles.get(userId) || { plan: 'free', daily_limit: 100 };
             user.has_own_device = Boolean(hasOwnDevice);
             user.daily_limit = calculateUserLimit(user, hasOwnDevice);
             saveLocalDb();
@@ -762,7 +763,6 @@ class DatabaseService {
      */
     async upgradeUserPlan(userId, plan = 'basic') {
         const cleanPlan = (plan === 'pro' || plan === 'basic') ? plan : 'basic';
-        const limit = cleanPlan === 'pro' ? 5000 : 1000;
 
         if (supabase) {
             const profile = await this.resolveUser(userId);
@@ -793,7 +793,7 @@ class DatabaseService {
     async cancelUserPlan(userId) {
         if (supabase) {
             const profile = await this.resolveUser(userId);
-            const newLimit = profile.has_own_device ? 1000 : 300;
+            const newLimit = 100;
             const { data, error } = await supabase
                 .from('profiles')
                 .update({
@@ -810,7 +810,7 @@ class DatabaseService {
         } else {
             let user = inMemory.profiles.get(userId) || { id: userId, email: 'sarangwalle@gmail.com' };
             user.plan = 'free';
-            user.daily_limit = 5;
+            user.daily_limit = 100;
             user.updated_at = new Date().toISOString();
             saveLocalDb();
             return user;

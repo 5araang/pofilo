@@ -17,30 +17,7 @@ export default function OwnWhatsAppGate({ feature = 'Workspace Tools', onNavigat
             </h2>
             <p className="text-sm text-[#66635B] leading-relaxed">
               <strong>Automations, AI Assistant, CRM Chats, Broadcast, Team, and Community</strong> only work on your own <strong>Personal WhatsApp</strong> or <strong>WhatsApp Business</strong> account.
-              Whape Shared WhatsApp supports <strong>API Key</strong> requests only.
             </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] space-y-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#171614]">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#128C4A]" />
-                <span>Personal / Business WhatsApp</span>
-              </div>
-              <p className="text-[12px] text-[#66635B] leading-relaxed">
-                Runs Automations, AI, CRM Chats, Broadcast, Team &amp; Community directly from your number — <strong>does not use your 1,000 API quota</strong>.
-              </p>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#EAE8E1] space-y-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#171614]">
-                <Key className="w-3.5 h-3.5 text-[#66635B]" />
-                <span>Whape Shared WhatsApp</span>
-              </div>
-              <p className="text-[12px] text-[#66635B] leading-relaxed">
-                Supports <strong>API Key only</strong> (<code className="text-[11px] font-mono">POST /api/v1/send</code>). Daily quota applies to API Key calls only.
-              </p>
-            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -72,7 +49,7 @@ export default function OwnWhatsAppGate({ feature = 'Workspace Tools', onNavigat
             <li>Click <strong>Connect Personal / Business WhatsApp</strong>.</li>
             <li>Open <strong>WhatsApp</strong> or <strong>WhatsApp Business</strong> on your phone.</li>
             <li>Go to <strong>Linked Devices → Link a Device</strong> and scan the QR code.</li>
-            <li>All workspace tools unlock immediately — with your own number and zero API quota deduction.</li>
+            <li>All workspace tools unlock immediately — with your own number.</li>
           </ol>
         </div>
       </div>
